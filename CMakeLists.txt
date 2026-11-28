@@ -179,6 +179,7 @@ add_executable(DeepDive WIN32 MACOSX_BUNDLE
     src/WorldGenerator.h
     src/WorldGeneratorFlora.cpp
     src/WorldGeneratorFauna.cpp
+    src/WorldGeneratorFaunaWorld.cpp
     src/WorldGeneratorEnvironment.cpp
     src/WorldGeneratorStructures.cpp
     src/UnderwaterAudio.h
@@ -187,13 +188,21 @@ add_executable(DeepDive WIN32 MACOSX_BUNDLE
     src/DeepDiveWidget.cpp
     src/DeepDiveEngine.h
     src/DeepDiveEngine.cpp
+    src/DeepDiveEngineFauna.cpp
     src/DeepDiveRender.h
     src/DeepDiveRender.cpp
+    src/DeepDiveRenderResources.cpp
     src/GamepadInput.h
+    src/DiverModel.h
+    src/DiverAnimator.h
+    src/DiverAnimator.cpp
+    src/DiverMeshGenerator.cpp
 
     .github/workflows/build-release.yml
 
     ${DEEPDIVE_PLATFORM_SOURCES}
+    src/ShadersFauna.h
+    src/ShadersDiver.h
 )
 
 add_dependencies(DeepDive DeepDiveIcons)

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <utility>
 #include <vector>
+#include "DiverModel.h"
 #include "GpuCapabilities.h"
 #include "WorldGenerator.h"
 
@@ -101,6 +102,13 @@ private:
         GLsizei maxInstances = 0;
     };
 
+    struct DiverMeshBuffers {
+        GLuint vao = 0;
+        GLuint vbo = 0;
+        GLuint ebo = 0;
+        GLsizei indexCount = 0;
+    };
+
     struct ChunkLodState {
         int terrainLod = 0;
         std::array<int, PROP_ARCHETYPE_COUNT> propLod{}; // 0=LOD0, 1=LOD1, 2=culled
@@ -119,6 +127,10 @@ private:
     void createCloudNoiseTextures();
     void resizePostProcessBuffers(int physW, int physH);
     void destroyPostProcessBuffers();
+
+    void initDiverMeshes();
+    void setupDiverMeshBuffers(DiverMeshBuffers& buf, const DiverMeshData& mesh);
+    void deleteDiverMeshBuffers(DiverMeshBuffers& buf);
 
     void setupFaunaLodBuffers(FaunaLodBuffers& buf,
                               const std::vector<FaunaVertex>& verts,
@@ -174,9 +186,11 @@ private:
     QOpenGLShaderProgram m_shadowEnvShader;
     QOpenGLShaderProgram m_shadowInstPropShader;
     QOpenGLShaderProgram m_shadowFaunaShader;
+    QOpenGLShaderProgram m_shadowDiverShader;
     QOpenGLShaderProgram m_envShader;
     QOpenGLShaderProgram m_instPropShader;
     QOpenGLShaderProgram m_faunaShader;
+    QOpenGLShaderProgram m_diverShader;
     QOpenGLShaderProgram m_waterShader;
     QOpenGLShaderProgram m_skyShader;
     QOpenGLShaderProgram m_rayShader;
@@ -214,6 +228,9 @@ private:
     FaunaLodBuffers m_seagullLod0, m_seagullLod1;
     FaunaLodBuffers m_bathyscapheLod0, m_bathyscapheLod1;
     FaunaLodBuffers m_crabLod0, m_crabLod1;
+
+    DiverMeshBuffers m_diverMaleBuf;
+    DiverMeshBuffers m_diverFemaleBuf;
 
     std::vector<FaunaGpuInstance> m_visFishLod0, m_visFishLod1;
     std::vector<FaunaGpuInstance> m_visMantaLod0, m_visMantaLod1;

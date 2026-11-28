@@ -1,9 +1,12 @@
 #pragma once
+#include <QMatrix4x4>
 #include <QVector3D>
 #include <array>
 #include <cstdint>
 #include <random>
 #include <vector>
+#include "DiverAnimator.h"
+#include "DiverModel.h"
 #include "Noise.h"
 #include "WorldGenerator.h"
 
@@ -11,7 +14,9 @@ enum class CameraMode {
     FirstPerson = 0,
     ThirdPersonFish = 1,
     ThirdPersonManta = 2,
-    ThirdPersonBathyscaphe = 3
+    ThirdPersonBathyscaphe = 3,
+    ThirdPersonDiverMale = 4,
+    ThirdPersonDiverFemale = 5
 };
 
 struct EngineInput {
@@ -87,11 +92,24 @@ public:
     float waterHeightAtCamera() const { return m_camWaterHeight; }
     float surfaceAltitude() const;
 
-    // Camera mode, avatar & bathyscaphe headlight state
+    // Camera mode, avatar, diver skeleton & bathyscaphe headlight state
     CameraMode cameraMode() const { return m_cameraMode; }
     const char* cameraModeName() const;
     bool hasPlayerAvatar() const { return m_cameraMode != CameraMode::FirstPerson; }
+    bool isDiverCameraMode() const {
+        return m_cameraMode == CameraMode::ThirdPersonDiverMale
+               || m_cameraMode == CameraMode::ThirdPersonDiverFemale;
+    }
+    DiverGender activeDiverGender() const {
+        return (m_cameraMode == CameraMode::ThirdPersonDiverFemale)
+        ? DiverGender::Female
+        : DiverGender::Male;
+    }
     const FaunaAgent& playerAvatar() const { return m_playerAvatar; }
+    const DiverAnimator& diverAnimator() const { return m_diverAnimator; }
+    const std::array<QMatrix4x4, DIVER_MAX_BONES>& diverSkinMatrices() const {
+        return m_diverAnimator.skinMatrices();
+    }
 
     bool isHeadlightEnabled() const { return m_headlightEnabled; }
     bool isHeadlightActive() const {
@@ -153,6 +171,7 @@ private:
 
     static constexpr int WHALE_COLLIDER_COUNT = 7;
 
+    const DiverSkeleton& activeDiverSkeleton() const;
     void configurePlayerAvatar(bool resetOrientation);
     float playerCollisionRadius() const;
     float playerFloorMargin() const;
@@ -240,9 +259,14 @@ private:
     float m_whaleSurfaceTimer = 0.0f;
     float m_whaleSurfaceBlend = 0.0f;
 
-    // Player body, third-person avatar, bathyscaphe headlight & camera rig
+    // Player body, third-person avatar, procedural scuba divers, headlight & camera rig
     CameraMode m_cameraMode = CameraMode::FirstPerson;
     FaunaAgent m_playerAvatar{};
+    DiverSkeleton m_diverSkeletonMale{};
+    DiverSkeleton m_diverSkeletonFemale{};
+    DiverAnimator m_diverAnimator;
+    float m_diverYawRate = 0.0f;
+
     bool m_headlightEnabled = true;
     QVector3D m_headlightPos{0.0f, -6.0f, 20.0f};
     QVector3D m_headlightDir{0.0f, 0.0f, -1.0f};
