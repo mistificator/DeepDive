@@ -43,6 +43,9 @@ out vec3  vNormal;
 out vec3  vColor;
 out float vMatId;
 out vec4  vLightSpacePos;
+out vec3  vBindPos;
+out vec3  vBindNormal;
+out float vPartZone; // 0 = torso+legs, 1 = arms+hands, 2 = head/hood
 
 void main() {
     uvec4 ids = min(aBoneIds, uvec4(63u));
@@ -59,17 +62,31 @@ void main() {
     vColor         = aColor;
     vMatId         = aMatId;
     vLightSpacePos = uLightSpaceMatrix * worldPos;
+    vBindPos       = aPos;
+    vBindNormal    = aNormal;
+
+    if (ids.x == 5u) {
+        vPartZone = 2.0;
+    } else if (ids.x >= 6u && ids.x <= 43u) {
+        vPartZone = 1.0;
+    } else {
+        vPartZone = 0.0;
+    }
 
     gl_Position = uViewProj * worldPos;
 }
 )";
 
-inline const char* DiverFrag = R"(#version 330 core
+// Split across 3 raw string literals to stay well below MSVC C2026 16KB single-literal limit
+#define DEEPDIVE_DIVER_FRAG_PART1 R"(
 in vec3  vWorldPos;
 in vec3  vNormal;
 in vec3  vColor;
 in float vMatId;
 in vec4  vLightSpacePos;
+in vec3  vBindPos;
+in vec3  vBindNormal;
+in float vPartZone;
 
 uniform sampler2D uRockTex;
 uniform sampler2D uShadowMap;
@@ -192,6 +209,13 @@ float sampleDiverShadow(vec4 lightSpacePos, vec3 N, vec3 L) {
     return shadow / 9.0;
 }
 
+float aaStep(float sdf) {
+    float w = max(fwidth(sdf), 0.0022);
+    return smoothstep(-w, w, sdf);
+}
+)"
+
+#define DEEPDIVE_DIVER_FRAG_PART2 R"(
 void main() {
     vec3 N = (length(vNormal) > 0.0001) ? normalize(vNormal) : vec3(0.0, 1.0, 0.0);
     if (!gl_FrontFacing) N = -N;
@@ -201,22 +225,125 @@ void main() {
     vec3 V = (dist > 0.0001) ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
     vec3 L = normalize(uSunDir);
 
-    bool isAccent = (vMatId > 0.5 && vMatId < 1.5);
-    bool isGlass  = (vMatId > 1.5 && vMatId < 2.5);
-    bool isMetal  = (vMatId > 2.5 && vMatId < 3.5);
-    bool isRubber = (vMatId > 3.5 && vMatId < 4.5);
-    bool isSkin   = (vMatId > 4.5);
+    bool isWetsuit = (vMatId < 0.5);
+    bool isAccent  = (vMatId > 0.5 && vMatId < 1.5);
+    bool isGlass   = (vMatId > 1.5 && vMatId < 2.5);
+    bool isMetal   = (vMatId > 2.5 && vMatId < 3.5);
+    bool isRubber  = (vMatId > 3.5 && vMatId < 4.5);
+    bool isSkin    = (vMatId > 4.5);
 
-    vec3 blend = max(abs(N), vec3(0.0001));
-    blend = blend * blend;
-    blend /= (blend.x + blend.y + blend.z);
+    vec3 bindN = (length(vBindNormal) > 0.0001) ? normalize(vBindNormal) : vec3(0.0, 1.0, 0.0);
 
-    // Subtle neoprene / rubber micro-grain so the wetsuit looks tactile up close
+    // Analytic pixel-crisp wetsuit paneling (zero polygon stair-steps, zero material-ID halo!)
+    vec3 surfaceCol = vColor;
+    float accentFactor = isAccent ? 1.0 : 0.0;
+    float rubberFactor = isRubber ? 1.0 : 0.0;
+    float seamDarken   = 1.0;
+
+    if (isWetsuit) {
+        vec3 accentCol = clamp(vColor, 0.0, 1.0);
+        bool isFemale  = (accentCol.r > accentCol.b);
+        float invScale = isFemale ? (1.0 / 0.95) : (1.0 / 1.06);
+        vec3 bp = vBindPos * invScale;
+        float ax = abs(bp.x);
+        float outX = (bp.x >= 0.0) ? bindN.x : -bindN.x;
+
+        vec3 suitBase   = isFemale ? vec3(0.095, 0.098, 0.125) : vec3(0.090, 0.106, 0.134);
+        vec3 suitPanel  = isFemale ? vec3(0.148, 0.145, 0.178) : vec3(0.138, 0.160, 0.196);
+        vec3 padRubber  = vec3(0.068, 0.075, 0.092);
+        vec3 accentHi   = mix(accentCol, vec3(1.0), 0.18);
+
+        surfaceCol = suitBase;
+
+        if (vPartZone < 0.5) {
+            // --- TORSO + LEGS ---
+            float techLeg = smoothstep(-0.52, -0.58, bp.y) * smoothstep(-0.88, -0.84, bp.y);
+            float techChest = smoothstep(0.06, 0.10, bp.y) * smoothstep(0.42, 0.38, bp.y)
+                            * smoothstep(0.62, 0.48, outX);
+            surfaceCol = mix(surfaceCol, suitPanel, clamp(techLeg + techChest * 0.65, 0.0, 1.0));
+
+            // Smooth continuous side accent stripe (armpit -> waist -> outer hip -> outer thigh)
+            float yTopTaper = 1.0 - smoothstep(0.455, 0.395, bp.y);
+            float yBotTaper = 1.0 - smoothstep(-0.435, -0.320, bp.y);
+            float waistPinch = 0.045 * exp(-pow((bp.y - 0.165) / 0.115, 2.0));
+            float chestGuard = smoothstep(0.19, 0.30, bp.y) * smoothstep(0.015, 0.085, bp.z) * 0.28;
+            float sideThresh = (isFemale ? 0.760 : 0.785) + waistPinch + chestGuard + 0.22 * yBotTaper + 0.18 * yTopTaper;            float sideEdge = outX - sideThresh;
+            float sideCap  = min(0.452 - bp.y, bp.y + 0.440);
+            float sideSDF  = min(sideEdge, sideCap * 4.5);
+            float sideMask = aaStep(sideSDF);
+
+            // Curved shoulder yoke (strictly above the female bust -> bust stays crisp dark neoprene)
+            float spanX = isFemale ? 0.165 : 0.220;
+            float xAng  = clamp(ax / spanX, 0.0, 1.0) * 3.1415926;
+            float yokeFrontY = (isFemale ? 0.456 : 0.450) + 0.022 * cos(xAng);
+            float yokeBackY  = 0.440 + 0.016 * cos(xAng);
+            float yokeBotY   = mix(yokeBackY, yokeFrontY, smoothstep(-0.25, 0.25, bindN.z));
+            float yokeSDF    = min(bp.y - yokeBotY, 0.538 - bp.y);
+            float yokeMask   = aaStep(yokeSDF);
+
+            // Neck collar accent ring & ankle cuff accent rings
+            float collarSDF  = 0.010 - abs(bp.y - 0.562);
+            float collarMask = aaStep(collarSDF);
+
+            float ankleSDF   = 0.015 - abs(bp.y + 0.865);
+            float ankleMask  = aaStep(ankleSDF);
+
+            // Smooth oval dark-rubber knee pads (zero metallic/glass halo)
+            vec2 kpCoord = vec2((bp.y + 0.486) / 0.052, (1.0 - clamp(bindN.z, 0.0, 1.0)) / 0.38);
+            float kpSDF  = (1.0 - length(kpCoord)) * 0.06;
+            float kpMask = aaStep(kpSDF) * smoothstep(0.15, 0.30, bindN.z);
+
+            float combAccent = max(max(sideMask, yokeMask), max(collarMask, ankleMask));
+            vec3 accTint = mix(accentCol, accentHi, smoothstep(0.42, 0.55, bp.y) * 0.35);
+
+            surfaceCol   = mix(surfaceCol, accTint, combAccent);
+            surfaceCol   = mix(surfaceCol, padRubber, kpMask);
+            accentFactor = combAccent;
+            rubberFactor = kpMask;
+
+            float seamDist = min(min(abs(sideSDF) * 0.18, abs(yokeSDF)), min(abs(collarSDF), abs(kpSDF)));
+            seamDarken = mix(0.76, 1.0, smoothstep(0.001, 0.008, seamDist));
+        } else if (vPartZone < 1.5) {
+            // --- ARMS & GLOVES ---
+            float forearmPanel = smoothstep(0.19, 0.15, bp.y) * smoothstep(-0.04, -0.01, bp.y);
+            surfaceCol = mix(surfaceCol, suitPanel, forearmPanel * 0.80);
+
+            float deltSDF  = min(bp.y - (0.395 - 0.025 * outX), outX - 0.10);
+            float deltMask = aaStep(deltSDF) * step(-0.05, bp.y);
+
+            float fArmTaper = 1.0 - smoothstep(-0.010, 0.045, bp.y) * smoothstep(0.205, 0.155, bp.y);
+            float fArmSDF   = min(outX - (0.76 + 0.22 * fArmTaper),
+                                  min(0.205 - bp.y, bp.y + 0.010) * 5.0);
+            float fArmMask  = aaStep(fArmSDF);
+
+            float wristSDF  = 0.012 - abs(bp.y + 0.036);
+            float wristMask = aaStep(wristSDF);
+
+            float combAccent = max(max(deltMask, fArmMask), wristMask);
+            surfaceCol   = mix(surfaceCol, accentCol, combAccent);
+            accentFactor = combAccent;
+
+            float seamDist = min(abs(wristSDF), abs(deltSDF));
+            seamDarken = mix(0.80, 1.0, smoothstep(0.001, 0.007, seamDist));
+        } else {
+            // --- HOOD ---
+            surfaceCol = suitBase;
+        }
+    }
+
+    vec3 worldBlend = max(abs(N), vec3(0.0001));
+    worldBlend = worldBlend * worldBlend;
+    worldBlend /= (worldBlend.x + worldBlend.y + worldBlend.z);
+
+    // Bind-space triplanar micro-grain locked to the suit
     float microGrain = 0.5;
     if (!isGlass && !isMetal) {
-        vec4 gSample = sampleTriplanar(uRockTex, vWorldPos * 4.5, blend);
+        vec3 bindBlend = max(abs(bindN), vec3(0.0001));
+        bindBlend = bindBlend * bindBlend;
+        bindBlend /= (bindBlend.x + bindBlend.y + bindBlend.z);
+        vec4 gSample = sampleTriplanar(uRockTex, vBindPos * 9.5, bindBlend);
         microGrain = gSample.a;
-        vec3 microPerturb = (gSample.rgb * 2.0 - 1.0) * (isSkin ? 0.03 : 0.07);
+        vec3 microPerturb = (gSample.rgb * 2.0 - 1.0) * (isSkin ? 0.022 : 0.042);
         N = normalize(N + microPerturb);
     }
 
@@ -241,56 +368,63 @@ void main() {
                 * clamp(N.y * 0.75 + 0.25, 0.0, 1.0) * shadow * underwaterMask * (1.0 - abyssDark);
 
     float depthAtten = clamp((vWorldPos.y + 34.0) / 58.0, 0.08, 1.0);
-    vec3 ambient = mix(uWaterColorDeep, uWaterColorShallow * 1.08, depthAtten * 0.65 + hemi * 0.35) * ambSurvival;
-    vec3 abyssFloorAmb = mix(vec3(0.0), vec3(0.045, 0.060, 0.078), abyssDark);
+    vec3 bounceCol = uWaterColorShallow * 0.56;
+    vec3 skyAmbCol = uWaterColorShallow * 1.08;
+    vec3 ambient = mix(mix(uWaterColorDeep * 0.85, bounceCol, clamp(-N.y, 0.0, 1.0) * 0.55),
+                       skyAmbCol, hemi) * (0.55 + 0.45 * depthAtten) * ambSurvival;
+    vec3 abyssFloorAmb = mix(vec3(0.0), vec3(0.040, 0.054, 0.072), abyssDark);
     vec3 sunColor = uSunColor;
     vec3 envRefl = mix(uWaterColorDeep * 0.85, uWaterColorShallow * 1.35 + sunColor * 0.35, hemi) * ambSurvival;
 
-    float vib = isAccent ? max(uVibrance, 1.24) : mix(1.0, uVibrance, 0.45);
-    vec3 baseCol = applyVibrance(clamp(vColor, 0.0, 1.0), vib);
+    vec3 fillDir = normalize(vec3(-L.x * 0.6, -0.72, -L.z * 0.6));
+    float fillDiff = clamp(dot(N, fillDir), 0.0, 1.0) * 0.28 * depthAtten * ambSurvival;
+    vec3 Hfill = normalize(fillDir + V + vec3(0.0001));
+    float fillSpec = pow(max(clamp(dot(N, Hfill), 0.0, 1.0), 0.0001), 22.0) * 0.045 * depthAtten * ambSurvival;
+
+    float vib = mix(mix(1.0, uVibrance, 0.42), max(uVibrance, 1.24), accentFactor);
+    vec3 baseCol = applyVibrance(clamp(surfaceCol, 0.0, 1.0), vib) * seamDarken;
     if (!isGlass && !isMetal) {
-        baseCol *= (0.93 + microGrain * 0.14);
+        baseCol *= (0.95 + microGrain * 0.10);
     }
 
-    float diff = clamp((dot(N, L) + 0.40) / 1.40, 0.0, 1.0) * shadow * sunSurvival;
-    float fresnel = pow(rimBase, 3.6);
+    float diff = clamp((dot(N, L) + 0.34) / 1.34, 0.0, 1.0) * shadow * sunSurvival;
+    float fresnel = pow(rimBase, 3.8);
+)"
 
+#define DEEPDIVE_DIVER_FRAG_PART3 R"(
     vec3 lit;
     if (isGlass) {
         float gSpec  = pow(max(specBase, 0.0001), 128.0) * step(0.0002, specBase) * 1.95 * shadow * sunSurvival;
         float gBroad = pow(max(specBase, 0.0001), 24.0)  * step(0.0002, specBase) * 0.36 * shadow * sunSurvival;
         lit = baseCol * (ambient * 0.45 + sunColor * diff * 0.45)
-            + mix(envRefl, vec3(0.72, 0.92, 1.0), 0.38) * (0.30 + 0.88 * pow(rimBase, 3.0))
+            + mix(envRefl, vec3(0.72, 0.92, 1.0), 0.38) * (0.28 + 0.84 * pow(rimBase, 3.0))
             + sunColor * (gSpec + gBroad + caust * 0.45);
     } else if (isMetal) {
         float mTight = pow(max(specBase, 0.0001), 64.0) * step(0.0002, specBase) * 1.35 * shadow * sunSurvival;
-        float mBroad = pow(max(specBase, 0.0001), 18.0) * step(0.0002, specBase) * 0.42 * shadow * sunSurvival;
+        float mBroad = pow(max(specBase, 0.0001), 18.0) * step(0.0002, specBase) * 0.40 * shadow * sunSurvival;
         lit = baseCol * (ambient * 0.56 + abyssFloorAmb + sunColor * diff * 0.92)
             + mix(baseCol, sunColor, 0.55) * (mTight + mBroad)
-            + envRefl * (0.30 + 0.60 * fresnel)
-            + sunColor * caust * 0.65;
-    } else if (isAccent) {
-        float aSpec = pow(max(specBase, 0.0001), 28.0) * step(0.0002, specBase) * 0.44 * shadow * sunSurvival;
-        lit = baseCol * (ambient * 0.82 + abyssFloorAmb * 1.2 + sunColor * diff * 1.08)
-            + sunColor * (aSpec + caust * 0.68)
-            + uWaterColorShallow * (fresnel * 0.40 * ambSurvival);
-    } else if (isRubber) {
-        float rSpec = pow(max(specBase, 0.0001), 22.0) * step(0.0002, specBase) * 0.34 * shadow * sunSurvival;
-        lit = baseCol * (ambient * 0.76 + abyssFloorAmb + sunColor * diff * 0.96)
-            + sunColor * (rSpec + caust * 0.50)
-            + uWaterColorShallow * (fresnel * 0.28 * ambSurvival);
+            + envRefl * (0.28 + 0.56 * fresnel)
+            + sunColor * caust * 0.62;
     } else if (isSkin) {
-        float skinDiff = clamp((dot(N, L) + 0.52) / 1.52, 0.0, 1.0) * shadow * sunSurvival;
-        float sSpec = pow(max(specBase, 0.0001), 24.0) * step(0.0002, specBase) * 0.28 * shadow * sunSurvival;
-        lit = baseCol * (ambient * 0.80 + abyssFloorAmb + sunColor * skinDiff * 1.02)
-            + sunColor * (sSpec + caust * 0.52)
-            + uWaterColorShallow * (fresnel * 0.32 * ambSurvival);
+        float skinDiff = clamp((dot(N, L) + 0.48) / 1.48, 0.0, 1.0) * shadow * sunSurvival;
+        float sSpec = pow(max(specBase, 0.0001), 24.0) * step(0.0002, specBase) * 0.24 * shadow * sunSurvival;
+        lit = baseCol * (ambient * 0.78 + abyssFloorAmb + sunColor * skinDiff * 1.02 + bounceCol * fillDiff)
+            + sunColor * (sSpec + caust * 0.48)
+            + uWaterColorShallow * (fresnel * 0.20 * ambSurvival);
     } else {
-        // Matte wet neoprene base
-        float nSpec = pow(max(specBase, 0.0001), 16.0) * step(0.0002, specBase) * 0.28 * shadow * sunSurvival;
-        lit = baseCol * (ambient * 0.80 + abyssFloorAmb + sunColor * diff * 1.02)
-            + sunColor * (nSpec + caust * 0.56)
-            + uWaterColorShallow * (fresnel * 0.36 * ambSurvival);
+        // Unified neoprene / accent / rubber shading with clean per-pixel transitions
+        float specPow  = mix(20.0, 28.0, accentFactor);
+        float specStr  = mix(mix(0.24, 0.36, accentFactor), 0.20, rubberFactor);
+        float rimStr   = mix(mix(0.16, 0.22, accentFactor), 0.14, rubberFactor);
+        float caustStr = mix(mix(0.48, 0.58, accentFactor), 0.38, rubberFactor);
+
+        float sp = pow(max(specBase, 0.0001), specPow) * step(0.0002, specBase) * specStr * shadow * sunSurvival;
+        lit = baseCol * (ambient * 0.74 + abyssFloorAmb * (1.0 + 0.15 * accentFactor)
+                         + sunColor * diff * (1.00 + 0.06 * accentFactor)
+                         + bounceCol * fillDiff)
+            + sunColor * (sp + caust * caustStr)
+            + uWaterColorShallow * (fillSpec + fresnel * rimStr * ambSurvival);
     }
 
     // Wet glistening HDR daylight shading when surfacing on the ocean waves
@@ -300,11 +434,11 @@ void main() {
         float dayDiff = clamp((dot(N, L) + 0.22) / 1.22, 0.0, 1.0) * mix(0.16, 1.0, shadow);
 
         float wetPow = isGlass ? 128.0 : (isMetal ? 72.0 : 54.0);
-        float wetStr = isGlass ? 2.40  : (isMetal ? 1.80 : 0.95);
+        float wetStr = isGlass ? 2.40  : (isMetal ? 1.80 : 0.75);
         float wetGlint = pow(max(specBase, 0.0001), wetPow) * step(0.0002, specBase) * wetStr * shadow;
-        float wetFres  = pow(rimBase, 3.4) * (isGlass ? 0.82 : 0.42);
+        float wetFres  = pow(rimBase, 3.6) * (isGlass ? 0.80 : 0.30);
 
-        vec3 dayLit = baseCol * (skyFill * 0.66 + hdrSun * dayDiff * 0.92)
+        vec3 dayLit = baseCol * (skyFill * 0.64 + hdrSun * dayDiff * 0.92)
                     + hdrSun * wetGlint
                     + mix(vec3(0.42, 0.72, 0.96), vec3(0.86, 0.95, 1.06), hemi) * wetFres;
         lit = mix(lit, dayLit, aboveWaterMask);
@@ -322,7 +456,7 @@ void main() {
             float atten = pulse / (1.0 + 0.032 * d2);
             float ndl = clamp((dot(N, lDir) + 0.35) / 1.35, 0.0, 1.0);
             vec3 hL = normalize(lDir + V + vec3(0.0001));
-            float spL = pow(max(clamp(dot(N, hL), 0.0, 1.0), 0.0001), 24.0) * (isMetal ? 0.85 : 0.45);
+            float spL = pow(max(clamp(dot(N, hL), 0.0, 1.0), 0.0001), 24.0) * (isMetal ? 0.85 : 0.38);
             lit += (baseCol * ndl + vec3(spL)) * lureCol * (atten * 3.2) * underwaterMask;
         }
     }
@@ -331,7 +465,7 @@ void main() {
     float belowSurf = waveSurfY - vWorldPos.y;
     if (belowSurf > -0.35 && belowSurf < 1.8) {
         float band = (1.0 - smoothstep(0.0, 1.7, max(belowSurf, 0.0))) * smoothstep(-0.35, 0.06, belowSurf);
-        vec4 b1 = sampleTriplanar(uRockTex, vWorldPos * 0.55 + vec3(0.0, -uTime * 0.18, 0.0), blend);
+        vec4 b1 = sampleTriplanar(uRockTex, vWorldPos * 0.55 + vec3(0.0, -uTime * 0.18, 0.0), worldBlend);
         float foamRibbon = (1.0 - smoothstep(0.0, 0.45, abs(belowSurf))) * (0.45 + 0.55 * b1.a);
         float surfFoam = clamp(foamRibbon * 0.85 + smoothstep(0.46, 0.84, b1.a) * band * 0.65, 0.0, 1.0);
 
@@ -357,6 +491,16 @@ void main() {
         FragColor = vec4(clamp(outCol, 0.0, 8.0), 1.0);
     }
 }
-)";
+)"
+
+inline const char* DiverFrag =
+    "#version 330 core\n"
+    DEEPDIVE_DIVER_FRAG_PART1
+        DEEPDIVE_DIVER_FRAG_PART2
+            DEEPDIVE_DIVER_FRAG_PART3;
+
+#undef DEEPDIVE_DIVER_FRAG_PART1
+#undef DEEPDIVE_DIVER_FRAG_PART2
+#undef DEEPDIVE_DIVER_FRAG_PART3
 
 } // namespace Shaders
