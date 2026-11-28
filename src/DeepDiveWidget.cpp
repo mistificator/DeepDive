@@ -42,6 +42,7 @@ int mapSet1ScanCodeToQtKey(quint32 sc) {
     case 0x1F: return Qt::Key_S;
     case 0x20: return Qt::Key_D;
     case 0x21: return Qt::Key_F;
+    case 0x23: return Qt::Key_H;
     case 0x25: return Qt::Key_K;
     case 0x26: return Qt::Key_L;
     case 0x2E: return Qt::Key_C;
@@ -103,6 +104,7 @@ int resolvePhysicalKey(const QKeyEvent* event) {
     case 0x01: return Qt::Key_S;         // kVK_ANSI_S
     case 0x02: return Qt::Key_D;         // kVK_ANSI_D
     case 0x03: return Qt::Key_F;         // kVK_ANSI_F
+    case 0x04: return Qt::Key_H;         // kVK_ANSI_H
     case 0x28: return Qt::Key_K;         // kVK_ANSI_K
     case 0x25: return Qt::Key_L;         // kVK_ANSI_L
     case 0x08: return Qt::Key_C;         // kVK_ANSI_C
@@ -244,6 +246,10 @@ void DeepDiveWidget::updateHudOverlay() {
                                    ? QString("Alt: +%1m").arg(qRound(std::max(0.0f, m_engine->surfaceAltitude())))
                                    : QString("Depth: %1m").arg(qRound(m_engine->diveDepth()));
 
+    const QString lightsTag = (m_engine->cameraMode() == CameraMode::ThirdPersonBathyscaphe)
+                                  ? (m_engine->isHeadlightEnabled() ? QString(" [Lights: ON]") : QString(" [Lights: OFF]"))
+                                  : QString();
+
     QString statusTag;
     if (m_engine->bulletTimeFactor() > 0.15f) {
         statusTag = QString("[BULLET-TIME %1x]").arg(m_engine->timeScale(), 0, 'f', 2);
@@ -255,8 +261,8 @@ void DeepDiveWidget::updateHudOverlay() {
 
     const QString hud = QString(
                             "GPU: %1 | GL %2.%3 | %4x MSAA | Tess: %5 | Shadows: %6 | PostFX: %7 | Audio: %8 | Pad: %9 | FPS: %10\n"
-                            "Chunks: %11/%12 (LOD0:%13 LOD1:%14 LOD2:%15 LOD3:%16) | Props: %17 | Tris: %18k | Fish: %19+%20 | Mantas: %21+%22 | Anglers: %23 | Gulls: %24\n"
-                            "Cam: %25 | %26 | R: %27m %28 | Seed: %29 | Biome: %30 | [C/L3] Cam [`] HUD [F/R3] Wire [T] Tess [B] Biome [K] Whale [Alt+Enter] FS"
+                            "Chunks: %11/%12 (LOD0:%13 LOD1:%14 LOD2:%15 LOD3:%16) | Props: %17 | Tris: %18k | Fish: %19+%20 | Mantas: %21+%22 | Anglers: %23 | Gulls: %24 | Crabs: %25\n"
+                            "Cam: %26%27 | %28 | R: %29m %30 | Seed: %31 | Biome: %32 | [C/L3] Cam [H] Lights [`] HUD [F/R3] Wire [T] Tess [B] Biome [K] Whale [Alt+Enter] FS"
                             )
                             .arg(m_render->glRendererInfo())
                             .arg(m_render->glMajorVersion())
@@ -282,7 +288,9 @@ void DeepDiveWidget::updateHudOverlay() {
                             .arg(st.visibleMantaLod1)
                             .arg(st.visibleAnglers)
                             .arg(st.visibleSeagulls)
+                            .arg(st.visibleCrabs)
                             .arg(m_engine->cameraModeName())
+                            .arg(lightsTag)
                             .arg(depthOrAlt)
                             .arg(qRound(m_engine->radialDistance()))
                             .arg(statusTag)
@@ -839,6 +847,9 @@ void DeepDiveWidget::keyPressEvent(QKeyEvent* event) {
 
     if (key == Qt::Key_C) {
         m_engine->cycleCameraMode();
+        m_lastHudUpdateNs = 0;
+    } else if (key == Qt::Key_H) {
+        m_engine->toggleHeadlight();
         m_lastHudUpdateNs = 0;
     } else if (key == Qt::Key_B) {
         m_engine->cycleBiome();

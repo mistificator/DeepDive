@@ -105,10 +105,11 @@ constexpr const char* BIOME_NAMES[4] = {
     "Abyssal Trench"
 };
 
-constexpr const char* CAMERA_MODE_NAMES[3] = {
+constexpr const char* CAMERA_MODE_NAMES[4] = {
     "1st Person",
     "3rd Person (Fish)",
-    "3rd Person (Manta)"
+    "3rd Person (Manta)",
+    "3rd Person (Bathyscaphe)"
 };
 } // namespace
 
@@ -133,12 +134,26 @@ void DeepDiveEngine::setWorld(WorldData&& world, uint32_t seed) {
     m_wasPlayerColliding = false;
     m_fishHashNext.resize(m_world.fishAgents.size(), -1);
 
+    // Initialize staggered runtime AI state for shoreline crabs
+    m_crabStates.resize(m_world.crabAgents.size());
+    for (size_t i = 0; i < m_crabStates.size(); ++i) {
+        const float h1 = ProcMath::hash3(static_cast<int>(i), 1, 7, seed + 7103u);
+        const float h2 = ProcMath::hash3(static_cast<int>(i), 2, 11, seed + 7103u);
+        auto& st = m_crabStates[i];
+        st.behavior = (h1 > 0.42f) ? CrabBehavior::Scuttle : CrabBehavior::Idle;
+        st.stateTimer = 0.6f + h2 * 2.8f;
+        st.sideSign = (i % 2 == 0) ? 1.0f : -1.0f;
+        st.walkBlend = 0.0f;
+        st.currentSpeed = 0.0f;
+    }
+
     m_isAirborne = false;
     m_camAboveWater = false;
     m_camWaterHeight = ProcMath::WATER_SURFACE_Y;
     m_airborneTime = 0.0f;
     m_airTrailTimer = 0.0f;
     m_breachCooldown = 0.0f;
+    m_surfaceWakeTimer = 0.0f;
     m_bulletTimeRealElapsed = 0.0f;
     m_timeScale = 1.0f;
     m_bulletTimeFactor = 0.0f;
@@ -158,10 +173,8 @@ void DeepDiveEngine::setWorld(WorldData&& world, uint32_t seed) {
     refreshWhaleColliders();
     configurePlayerAvatar(true);
 
-    const float targetArm = (m_cameraMode == CameraMode::ThirdPersonFish) ? 4.2f
-                                                                          : (m_cameraMode == CameraMode::ThirdPersonManta ? 9.2f : 0.0f);
-    m_camArmDist = targetArm;
-    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), false);
+    m_camArmDist = defaultCameraArmDist();
+    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), false, false);
     refreshLureLights();
 }
 
@@ -173,13 +186,33 @@ void DeepDiveEngine::cycleBiome() {
     m_paletteIndex = (m_paletteIndex + 1) % 4;
 }
 
+void DeepDiveEngine::toggleHeadlight() {
+    m_headlightEnabled = !m_headlightEnabled;
+}
+
+QVector3D DeepDiveEngine::headlightColor() const {
+    if (!isHeadlightActive()) {
+        return QVector3D(0.0f, 0.0f, 0.0f);
+    }
+    return QVector3D(1.38f, 1.26f, 0.98f);
+}
+
 void DeepDiveEngine::cycleCameraMode() {
-    const int next = (static_cast<int>(m_cameraMode) + 1) % 3;
+    const int next = (static_cast<int>(m_cameraMode) + 1) % 4;
     m_cameraMode = static_cast<CameraMode>(next);
+
+    // Bathyscaphe stays buoyant on the waves rather than flying in airborne bullet-time
+    if (m_cameraMode == CameraMode::ThirdPersonBathyscaphe && m_isAirborne) {
+        const float waveY = ProcMath::sampleWaterWaveHeight(m_playerPos.x(), m_playerPos.z(), m_time);
+        m_isAirborne = false;
+        m_bulletTimeRealElapsed = 0.0f;
+        m_playerPos.setY(std::min(m_playerPos.y(), waveY - 0.15f));
+        m_playerVel.setY(std::min(m_playerVel.y(), 0.0f));
+    }
 
     configurePlayerAvatar(true);
 
-    // Ensure the resized player hull (e.g. switching from small fish to manta) is clear of rocks
+    // Ensure the resized player hull (e.g. switching from small fish to manta or bathyscaphe) is clear of rocks
     m_world.collision.resolveSphereCollision(
         m_playerPos, &m_playerVel,
         playerCollisionRadius(), playerFloorMargin(),
@@ -188,9 +221,8 @@ void DeepDiveEngine::cycleCameraMode() {
     float unusedImpact = 0.0f;
     resolveFaunaAndPlayerCollisions(unusedImpact);
 
-    m_camArmDist = (m_cameraMode == CameraMode::ThirdPersonFish) ? 4.2f
-                                                                 : (m_cameraMode == CameraMode::ThirdPersonManta ? 9.2f : 0.0f);
-    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), false);
+    m_camArmDist = defaultCameraArmDist();
+    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), false, false);
 }
 
 void DeepDiveEngine::summonWhaleNearPlayer() {
@@ -282,17 +314,23 @@ BiomeVisuals DeepDiveEngine::biomeVisuals() const {
 
 void DeepDiveEngine::configurePlayerAvatar(bool resetOrientation) {
     if (m_cameraMode == CameraMode::ThirdPersonFish) {
-        m_playerAvatar.type           = 0.0f;
+        m_playerAvatar.type           = FAUNA_TYPE_FISH;
         m_playerAvatar.scale          = 0.85f;
         m_playerAvatar.boundingRadius = 0.72f;
         m_playerAvatar.cruiseSpeed    = 6.5f;
         m_playerAvatar.tint           = QVector3D(1.18f, 0.94f, 0.54f);
     } else if (m_cameraMode == CameraMode::ThirdPersonManta) {
-        m_playerAvatar.type           = 1.0f;
+        m_playerAvatar.type           = FAUNA_TYPE_MANTA;
         m_playerAvatar.scale          = 1.35f;
         m_playerAvatar.boundingRadius = 2.05f;
         m_playerAvatar.cruiseSpeed    = 8.0f;
         m_playerAvatar.tint           = QVector3D(0.96f, 1.06f, 1.16f);
+    } else if (m_cameraMode == CameraMode::ThirdPersonBathyscaphe) {
+        m_playerAvatar.type           = FAUNA_TYPE_BATHYSCAPHE;
+        m_playerAvatar.scale          = 1.18f;
+        m_playerAvatar.boundingRadius = 1.95f;
+        m_playerAvatar.cruiseSpeed    = 7.5f;
+        m_playerAvatar.tint           = QVector3D(1.0f, 1.0f, 1.0f);
     }
 
     m_playerAvatar.pos = m_playerPos;
@@ -301,28 +339,39 @@ void DeepDiveEngine::configurePlayerAvatar(bool resetOrientation) {
     if (resetOrientation) {
         const QVector3D fwd = cameraForward();
         const float horiz = std::sqrt(fwd.x() * fwd.x() + fwd.z() * fwd.z());
+        const float pitchLim = (m_cameraMode == CameraMode::ThirdPersonBathyscaphe) ? 0.42f : 0.55f;
         m_playerAvatar.yaw   = std::atan2(fwd.x(), fwd.z());
-        m_playerAvatar.pitch = ProcMath::clamp(std::atan2(fwd.y(), std::max(horiz, 0.1f)), -0.55f, 0.55f);
+        m_playerAvatar.pitch = ProcMath::clamp(std::atan2(fwd.y(), std::max(horiz, 0.1f)), -pitchLim, pitchLim);
         m_playerAvatar.bank  = 0.0f;
     }
 }
 
 float DeepDiveEngine::playerCollisionRadius() const {
-    if (m_cameraMode == CameraMode::ThirdPersonFish)  return 0.72f;
-    if (m_cameraMode == CameraMode::ThirdPersonManta) return 1.95f;
+    if (m_cameraMode == CameraMode::ThirdPersonFish)        return 0.72f;
+    if (m_cameraMode == CameraMode::ThirdPersonManta)       return 1.95f;
+    if (m_cameraMode == CameraMode::ThirdPersonBathyscaphe) return 1.60f;
     return 1.45f;
 }
 
 float DeepDiveEngine::playerFloorMargin() const {
-    if (m_cameraMode == CameraMode::ThirdPersonFish)  return 0.40f;
-    if (m_cameraMode == CameraMode::ThirdPersonManta) return 0.90f;
+    if (m_cameraMode == CameraMode::ThirdPersonFish)        return 0.40f;
+    if (m_cameraMode == CameraMode::ThirdPersonManta)       return 0.90f;
+    if (m_cameraMode == CameraMode::ThirdPersonBathyscaphe) return 0.15f;
     return 0.45f;
 }
 
 float DeepDiveEngine::playerSurfaceMargin() const {
-    if (m_cameraMode == CameraMode::ThirdPersonFish)  return 0.85f;
-    if (m_cameraMode == CameraMode::ThirdPersonManta) return 1.40f;
+    if (m_cameraMode == CameraMode::ThirdPersonFish)        return 0.85f;
+    if (m_cameraMode == CameraMode::ThirdPersonManta)       return 1.40f;
+    if (m_cameraMode == CameraMode::ThirdPersonBathyscaphe) return 0.18f;
     return 1.60f;
+}
+
+float DeepDiveEngine::defaultCameraArmDist() const {
+    if (m_cameraMode == CameraMode::ThirdPersonFish)        return 4.2f;
+    if (m_cameraMode == CameraMode::ThirdPersonManta)       return 9.2f;
+    if (m_cameraMode == CameraMode::ThirdPersonBathyscaphe) return 8.4f;
+    return 0.0f;
 }
 
 bool DeepDiveEngine::isCameraPointClear(const QVector3D& pt, float radius, bool allowAboveWater) const {
@@ -376,28 +425,41 @@ bool DeepDiveEngine::isCameraPointClear(const QVector3D& pt, float radius, bool 
 }
 
 void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
-                                                 const QVector3D& wishDir, bool moving) {
+                                                 const QVector3D& wishDir, bool moving, bool sprint) {
     if (m_cameraMode == CameraMode::FirstPerson) {
         m_camPos = m_playerPos;
         m_camArmDist = 0.0f;
+        m_headlightPos = m_playerPos;
+        m_headlightDir = cameraForward();
         return;
     }
 
     const bool isManta = (m_cameraMode == CameraMode::ThirdPersonManta);
+    const bool isSub   = (m_cameraMode == CameraMode::ThirdPersonBathyscaphe);
     const float speed  = m_playerVel.length();
 
-    // Update avatar transform and swim cycle phase (driven by simDt so motion slows in bullet-time)
+    // Update avatar transform and swim/propeller cycle phase
     m_playerAvatar.pos = m_playerPos;
     m_playerAvatar.vel = m_playerVel;
 
-    const float phaseRate = isManta
-                                ? (m_isAirborne ? (0.06f + speed * 0.055f) : (0.10f + speed * 0.085f))
-                                : (m_isAirborne ? (0.45f + speed * 0.28f)  : (0.30f + speed * 0.24f));
-    m_playerAvatar.phase = std::fmod(m_playerAvatar.phase + simDt * phaseRate, TWO_PI * 16.0f);
+    if (isSub) {
+        // Stern propeller spins continuously at idle and accelerates with thrust & speed
+        const float propSpinRate = 3.6f + speed * 2.15f + (moving ? (sprint ? 12.5f : 5.5f) : 0.0f);
+        m_playerAvatar.phase = std::fmod(m_playerAvatar.phase + simDt * propSpinRate, TWO_PI * 16.0f);
+    } else {
+        const float phaseRate = isManta
+                                    ? (m_isAirborne ? (0.06f + speed * 0.055f) : (0.10f + speed * 0.085f))
+                                    : (m_isAirborne ? (0.45f + speed * 0.28f)  : (0.30f + speed * 0.24f));
+        m_playerAvatar.phase = std::fmod(m_playerAvatar.phase + simDt * phaseRate, TWO_PI * 16.0f);
+    }
 
-    const float turnSmooth = m_isAirborne ? (isManta ? 6.5f : 10.5f) : (isManta ? 5.2f : 9.5f);
-    const float maxPitch   = m_isAirborne ? 1.05f : (isManta ? 0.55f : 0.72f);
-    const float maxBank    = isManta ? 0.42f : 0.48f;
+    const float turnSmooth = isSub ? 3.8f
+                                   : (m_isAirborne ? (isManta ? 6.5f : 10.5f) : (isManta ? 5.2f : 9.5f));
+    const float maxPitch   = isSub ? 0.44f : (m_isAirborne ? 1.05f : (isManta ? 0.55f : 0.72f));
+    const float maxBank    = isSub ? 0.20f : (isManta ? 0.42f : 0.48f);
+
+    const float waveAtPlayer = ProcMath::sampleWaterWaveHeight(m_playerPos.x(), m_playerPos.z(), m_time);
+    const bool subAtSurface = isSub && (m_playerPos.y() > waveAtPlayer - 1.15f);
 
     QVector3D steerDir(0.0f, 0.0f, 0.0f);
     if (m_isAirborne && speed > 0.5f) {
@@ -419,31 +481,59 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
         const float k = ProcMath::clamp(simDt * turnSmooth, 0.0f, 1.0f);
         m_playerAvatar.yaw = wrapAngle(m_playerAvatar.yaw + dYaw * k);
 
-        const float targetPitch = ProcMath::clamp(
-            std::atan2(steerDir.y(), std::max(horiz, 0.2f)), -maxPitch, maxPitch);
-        m_playerAvatar.pitch = ProcMath::mix(m_playerAvatar.pitch, targetPitch, k);
+        float targetPitch = ProcMath::clamp(
+            std::atan2(steerDir.y(), std::max(horiz, 0.25f)), -maxPitch, maxPitch);
+        float targetBank = m_isAirborne
+                               ? ProcMath::clamp(-dYaw * 0.65f + std::sin(m_airborneTime * 2.2f) * (isManta ? 0.10f : 0.18f),
+                                                 -maxBank, maxBank)
+                               : ProcMath::clamp(-dYaw * (isSub ? 0.42f : (isManta ? 0.85f : 1.05f)), -maxBank, maxBank);
 
-        const float targetBank = m_isAirborne
-                                     ? ProcMath::clamp(-dYaw * 0.65f + std::sin(m_airborneTime * 2.2f) * (isManta ? 0.10f : 0.18f),
-                                                       -maxBank, maxBank)
-                                     : ProcMath::clamp(-dYaw * (isManta ? 0.85f : 1.05f), -maxBank, maxBank);
-        m_playerAvatar.bank = ProcMath::mix(m_playerAvatar.bank, targetBank, ProcMath::clamp(simDt * 5.0f, 0.0f, 1.0f));
+        if (subAtSurface) {
+            // Subtle buoyant wave pitch & roll when the bathyscaphe cruises at the surface
+            const QVector3D waveN = ProcMath::sampleWaterWaveNormal(m_playerPos.x(), m_playerPos.z(), m_time);
+            const QVector3D subFwd(std::sin(m_playerAvatar.yaw), 0.0f, std::cos(m_playerAvatar.yaw));
+            const QVector3D subRgt(std::cos(m_playerAvatar.yaw), 0.0f, -std::sin(m_playerAvatar.yaw));
+            targetPitch = ProcMath::clamp(targetPitch * 0.35f - QVector3D::dotProduct(waveN, subFwd) * 0.55f, -0.26f, 0.26f);
+            targetBank  = ProcMath::clamp(targetBank - QVector3D::dotProduct(waveN, subRgt) * 0.55f, -0.24f, 0.24f);
+        }
+
+        m_playerAvatar.pitch = ProcMath::mix(m_playerAvatar.pitch, targetPitch, k);
+        m_playerAvatar.bank  = ProcMath::mix(m_playerAvatar.bank, targetBank, ProcMath::clamp(simDt * 4.5f, 0.0f, 1.0f));
     } else {
-        // Gently level out when hovering so the user can orbit and inspect the fish/manta
-        const float relax = ProcMath::clamp(simDt * 3.0f, 0.0f, 1.0f);
-        m_playerAvatar.pitch = ProcMath::mix(m_playerAvatar.pitch, 0.0f, relax);
-        m_playerAvatar.bank  = ProcMath::mix(m_playerAvatar.bank,  0.0f, relax);
+        // Gently level out when hovering so the user can orbit and inspect the avatar
+        const float relax = ProcMath::clamp(simDt * (isSub ? 2.6f : 3.0f), 0.0f, 1.0f);
+        float restPitch = 0.0f;
+        float restBank  = 0.0f;
+        if (subAtSurface) {
+            const QVector3D waveN = ProcMath::sampleWaterWaveNormal(m_playerPos.x(), m_playerPos.z(), m_time);
+            const QVector3D subFwd(std::sin(m_playerAvatar.yaw), 0.0f, std::cos(m_playerAvatar.yaw));
+            const QVector3D subRgt(std::cos(m_playerAvatar.yaw), 0.0f, -std::sin(m_playerAvatar.yaw));
+            restPitch = ProcMath::clamp(-QVector3D::dotProduct(waveN, subFwd) * 0.65f, -0.22f, 0.22f);
+            restBank  = ProcMath::clamp(-QVector3D::dotProduct(waveN, subRgt) * 0.65f, -0.22f, 0.22f);
+        }
+        m_playerAvatar.pitch = ProcMath::mix(m_playerAvatar.pitch, restPitch, relax);
+        m_playerAvatar.bank  = ProcMath::mix(m_playerAvatar.bank,  restBank,  relax);
+    }
+
+    // Update bathyscaphe world-space twin headlight beam origin & direction
+    if (isSub) {
+        m_headlightPos = faunaLocalToWorld(m_playerAvatar, QVector3D(0.0f, 0.11f, 1.32f));
+        const QVector3D aimPoint = faunaLocalToWorld(m_playerAvatar, QVector3D(0.0f, -0.08f, 6.50f));
+        QVector3D aimDir = aimPoint - m_headlightPos;
+        m_headlightDir = (aimDir.lengthSquared() > 1e-5f) ? aimDir.normalized() : cameraForward();
+    } else {
+        m_headlightPos = m_playerPos;
+        m_headlightDir = cameraForward();
     }
 
     // Spring-arm camera behind and slightly above the avatar (arm responsiveness uses realDt)
     const QVector3D lookFwd = cameraForward();
-    const float waveAtPlayer = ProcMath::sampleWaterWaveHeight(m_playerPos.x(), m_playerPos.z(), m_time);
-    const bool allowCamAboveWater = m_isAirborne || (m_playerPos.y() > waveAtPlayer - 2.2f);
+    const bool allowCamAboveWater = m_isAirborne || (m_playerPos.y() > waveAtPlayer - (isSub ? 3.2f : 2.2f));
 
-    const float baseDist    = isManta ? 9.2f : 4.2f;
+    const float baseDist    = defaultCameraArmDist();
     const float desiredDist = baseDist + m_bulletTimeFactor * (isManta ? 1.8f : 1.1f);
-    const float minDist     = isManta ? 2.6f : 1.35f;
-    const float liftY       = isManta ? 1.15f : 0.45f;
+    const float minDist     = isSub ? 2.8f : (isManta ? 2.6f : 1.35f);
+    const float liftY       = isSub ? 1.48f : (isManta ? 1.15f : 0.45f);
     const float camProbeR   = 0.55f;
 
     QVector3D anchor = m_playerPos + QVector3D(0.0f, liftY, 0.0f);
@@ -626,7 +716,7 @@ void DeepDiveEngine::spawnWhalePass(bool nearPlayer) {
 
     const float sizeMult = sizeDist(m_rng);
 
-    m_whale.type           = 2.0f;
+    m_whale.type           = FAUNA_TYPE_WHALE;
     m_whale.scale          = BASE_WHALE_SCALE * sizeMult;
     m_whale.boundingRadius = 6.8f * m_whale.scale;
     m_whale.cruiseSpeed    = 5.0f + 0.85f * (sizeMult - 1.0f);
@@ -1044,11 +1134,13 @@ void DeepDiveEngine::updateWhaleNavigation(float dt, bool& whaleCalledOut) {
 }
 
 // ============================================================================
-// FAUNA, ANGLERFISH, SEAGULLS & INTER-ENTITY COLLISIONS
+// FAUNA, ANGLERFISH, SEAGULLS, SHORELINE CRABS & INTER-ENTITY COLLISIONS
 // ============================================================================
 
 void DeepDiveEngine::updateFaunaAgents(float dt) {
     const bool playerIsSmallFish = (m_cameraMode == CameraMode::ThirdPersonFish);
+    const bool playerIsSub       = (m_cameraMode == CameraMode::ThirdPersonBathyscaphe);
+    const float fishScatterR     = playerIsSub ? 9.5f : 7.0f;
 
     auto stepGroup = [&](std::vector<FaunaAgent>& agents,
                          bool isMantaGroup,
@@ -1084,13 +1176,13 @@ void DeepDiveEngine::updateFaunaAgents(float dt) {
             const float targetY = a.preferredDepth + std::sin(m_time * 0.9f + a.phase) * verticalAmp;
             steer.setY(steer.y() + (targetY - a.pos.y()) * 1.3f);
 
-            // Reef fish gently scatter from diver or manta, but swim comfortably alongside another small fish
+            // Reef fish scatter from diver, manta, or bathyscaphe, but school calmly beside another small fish
             if (fleePlayer && !playerIsSmallFish && !m_isAirborne) {
                 const QVector3D fromPlayer = a.pos - m_playerPos;
                 const float dSq = fromPlayer.lengthSquared();
-                if (dSq < 49.0f && dSq > 1e-4f) {
+                if (dSq < fishScatterR * fishScatterR && dSq > 1e-4f) {
                     const float d = std::sqrt(dSq);
-                    steer += (fromPlayer / d) * ((7.0f - d) * 3.8f);
+                    steer += (fromPlayer / d) * ((fishScatterR - d) * (playerIsSub ? 4.4f : 3.8f));
                 }
             }
 
@@ -1114,10 +1206,10 @@ void DeepDiveEngine::updateFaunaAgents(float dt) {
                     }
                 }
 
-                // Mantas also smoothly steer around the underwater player
+                // Mantas also smoothly steer around the underwater player / bathyscaphe
                 if (!m_isAirborne) {
                     const QVector3D fromPlayer = a.pos - m_playerPos;
-                    const float pAvoidR = rA + playerCollisionRadius() + 4.5f;
+                    const float pAvoidR = rA + playerCollisionRadius() + (playerIsSub ? 6.0f : 4.5f);
                     const float pDistSq = fromPlayer.lengthSquared();
                     if (pDistSq < pAvoidR * pAvoidR && pDistSq > 1e-4f) {
                         const float d = std::sqrt(pDistSq);
@@ -1441,6 +1533,199 @@ void DeepDiveEngine::updateSeagullAgents(float dt) {
     }
 }
 
+void DeepDiveEngine::updateCrabAgents(float dt) {
+    auto& crabs = m_world.crabAgents;
+    const size_t count = crabs.size();
+    if (count == 0) return;
+
+    if (m_crabStates.size() != count) {
+        m_crabStates.resize(count);
+    }
+
+    const auto& col = m_world.collision;
+    constexpr float MIN_CRAB_Y   = ProcMath::WATER_SURFACE_Y - 1.75f;
+    constexpr float MAX_CRAB_Y   = ProcMath::WATER_SURFACE_Y + 4.35f;
+    constexpr float ACTIVE_DIST2 = 165.0f * 165.0f;
+
+    auto isSpotValidForCrab = [&](float x, float z, const FaunaAgent& c, float& outY, QVector3D& outN) -> bool {
+        const float dxHome = x - c.homeCenter.x();
+        const float dzHome = z - c.homeCenter.z();
+        const float maxHomeR = c.homeRadius * 1.25f;
+        if (dxHome * dxHome + dzHome * dzHome > maxHomeR * maxHomeR) return false;
+
+        outY = col.sampleHeight(x, z);
+        if (outY < MIN_CRAB_Y || outY > MAX_CRAB_Y) return false;
+        outN = col.sampleNormal(x, z);
+        if (outN.y() < 0.62f) return false;
+
+        if (!col.cellSpheres.empty() && col.chunksPerSide > 0) {
+            const int cx = std::clamp(static_cast<int>(std::floor((x + col.worldHalfSize) / col.chunkSize)),
+                                      0, col.chunksPerSide - 1);
+            const int cz = std::clamp(static_cast<int>(std::floor((z + col.worldHalfSize) / col.chunkSize)),
+                                      0, col.chunksPerSide - 1);
+            const QVector3D p(x, outY + 0.25f, z);
+            for (uint32_t id : col.cellSpheres[cz * col.chunksPerSide + cx]) {
+                const auto& sph = col.spheres[id];
+                const float rSum = sph.radius + c.boundingRadius * 0.9f;
+                if ((p - sph.center).lengthSquared() < rSum * rSum) return false;
+            }
+        }
+        return true;
+    };
+
+    for (size_t i = 0; i < count; ++i) {
+        auto& c  = crabs[i];
+        auto& st = m_crabStates[i];
+
+        // Skip distant crab AI outside visible/active range
+        const float dCam2 = (c.pos - m_camPos).lengthSquared();
+        const float dPlr2 = (c.pos - m_playerPos).lengthSquared();
+        if (dCam2 > ACTIVE_DIST2 && dPlr2 > ACTIVE_DIST2) continue;
+
+        const QVector3D toPlayer = m_playerPos - c.pos;
+        const float distPlayerSq = toPlayer.lengthSquared();
+        const bool threatNear    = (distPlayerSq < 8.5f * 8.5f);
+        const bool threatCleared = (distPlayerSq > 11.5f * 11.5f);
+
+        // 1. State transitions (Idle <-> Scuttle <-> Flee)
+        if (threatNear) {
+            if (st.behavior != CrabBehavior::Flee) {
+                st.behavior = CrabBehavior::Flee;
+                st.stateTimer = 1.4f;
+                // Choose lateral escape direction biased away from player
+                const float yawToP = std::atan2(toPlayer.x(), toPlayer.z());
+                const QVector3D rgt(std::cos(yawToP), 0.0f, -std::sin(yawToP));
+                const QVector3D toHome(c.homeCenter.x() - c.pos.x(), 0.0f, c.homeCenter.z() - c.pos.z());
+                st.sideSign = (QVector3D::dotProduct(toHome, rgt) >= 0.0f) ? 1.0f : -1.0f;
+            }
+        } else if (st.behavior == CrabBehavior::Flee) {
+            if (threatCleared) {
+                st.behavior = CrabBehavior::Idle;
+                st.stateTimer = 0.9f + ProcMath::hash3(static_cast<int>(i), static_cast<int>(m_time * 2.0f), 3, m_seed + 7211u) * 1.8f;
+            }
+        } else {
+            st.stateTimer -= dt;
+            if (st.stateTimer <= 0.0f) {
+                const float r1 = ProcMath::hash3(static_cast<int>(i), static_cast<int>(m_time * 3.0f), 11, m_seed + 7243u);
+                const float r2 = ProcMath::hash3(static_cast<int>(i), static_cast<int>(m_time * 3.0f), 17, m_seed + 7243u);
+                if (st.behavior == CrabBehavior::Idle) {
+                    st.behavior = CrabBehavior::Scuttle;
+                    st.stateTimer = 1.2f + r1 * 2.4f;
+
+                    // Pick sideways direction biased back toward colony center if drifting far
+                    const QVector3D toHome(c.homeCenter.x() - c.pos.x(), 0.0f, c.homeCenter.z() - c.pos.z());
+                    const QVector3D rgt(std::cos(c.yaw), 0.0f, -std::sin(c.yaw));
+                    if (toHome.lengthSquared() > (c.homeRadius * 0.55f) * (c.homeRadius * 0.55f)) {
+                        st.sideSign = (QVector3D::dotProduct(toHome, rgt) >= 0.0f) ? 1.0f : -1.0f;
+                    } else {
+                        st.sideSign = (r2 > 0.5f) ? 1.0f : -1.0f;
+                    }
+                    // Small organic heading adjustment between scuttles
+                    c.yaw = wrapAngle(c.yaw + (r1 - 0.5f) * 0.75f);
+                } else {
+                    st.behavior = CrabBehavior::Idle;
+                    st.stateTimer = 1.1f + r1 * 2.9f;
+                }
+            }
+        }
+
+        // 2. Orientation & desired sideways speed
+        float targetSpeed = 0.0f;
+        if (st.behavior == CrabBehavior::Flee) {
+            // Classic crab defense: face claws toward intruder while scuttling sideways
+            const float faceYaw = std::atan2(toPlayer.x(), toPlayer.z());
+            const float dYaw = wrapAngle(faceYaw - c.yaw);
+            c.yaw = wrapAngle(c.yaw + dYaw * ProcMath::clamp(dt * 6.5f, 0.0f, 1.0f));
+            targetSpeed = c.cruiseSpeed * 1.50f;
+        } else if (st.behavior == CrabBehavior::Scuttle) {
+            targetSpeed = c.cruiseSpeed;
+        }
+
+        st.currentSpeed = ProcMath::mix(st.currentSpeed, targetSpeed,
+                                        ProcMath::clamp(dt * (targetSpeed > st.currentSpeed ? 8.5f : 10.0f), 0.0f, 1.0f));
+
+        // 3. Sideways locomotion along sloped shoreline rock with cliff-edge & boulder guard
+        float curY = col.sampleHeight(c.pos.x(), c.pos.z());
+        QVector3D curN = col.sampleNormal(c.pos.x(), c.pos.z());
+
+        if (st.currentSpeed > 0.04f) {
+            const QVector3D sideDir(std::cos(c.yaw) * st.sideSign, 0.0f, -std::sin(c.yaw) * st.sideSign);
+            const float stepDist = st.currentSpeed * dt;
+            const float probeDist = std::max(stepDist, 0.45f * c.scale);
+
+            float probeY = curY;
+            QVector3D probeN = curN;
+            if (isSpotValidForCrab(c.pos.x() + sideDir.x() * probeDist,
+                                   c.pos.z() + sideDir.z() * probeDist,
+                                   c, probeY, probeN)) {
+                const float nx = c.pos.x() + sideDir.x() * stepDist;
+                const float nz = c.pos.z() + sideDir.z() * stepDist;
+                curY = col.sampleHeight(nx, nz);
+                curN = col.sampleNormal(nx, nz);
+                c.pos.setX(nx);
+                c.pos.setZ(nz);
+                c.vel = sideDir * st.currentSpeed;
+            } else {
+                // Reached cliff edge, deep water, or boulder: reverse sideways direction and pivot slightly
+                st.sideSign = -st.sideSign;
+                c.yaw = wrapAngle(c.yaw + st.sideSign * 0.45f);
+                st.currentSpeed *= 0.25f;
+                c.vel = QVector3D(0.0f, 0.0f, 0.0f);
+                if (st.behavior == CrabBehavior::Scuttle) {
+                    st.behavior = CrabBehavior::Idle;
+                    st.stateTimer = 0.55f;
+                }
+            }
+        } else {
+            c.vel = QVector3D(0.0f, 0.0f, 0.0f);
+        }
+
+        // Gentle separation between neighboring crabs in the same colony
+        for (size_t j = 0; j < count; ++j) {
+            if (i == j) continue;
+            const QVector3D diff = c.pos - crabs[j].pos;
+            const float minSep = (c.boundingRadius + crabs[j].boundingRadius) * 1.10f;
+            const float d2 = diff.x() * diff.x() + diff.z() * diff.z();
+            if (d2 < minSep * minSep && d2 > 1e-5f) {
+                const float d = std::sqrt(d2);
+                const float push = (minSep - d) * 0.35f;
+                const float tx = c.pos.x() + (diff.x() / d) * push;
+                const float tz = c.pos.z() + (diff.z() / d) * push;
+                float ty = curY;
+                QVector3D tn = curN;
+                if (isSpotValidForCrab(tx, tz, c, ty, tn)) {
+                    c.pos.setX(tx);
+                    c.pos.setZ(tz);
+                    curY = ty;
+                    curN = tn;
+                }
+            }
+        }
+
+        // 4. Pin crab feet to rock surface & smoothly align carapace pitch/bank to terrain normal
+        c.pos.setY(curY + 0.015f);
+
+        const QVector3D fwd(std::sin(c.yaw), 0.0f, std::cos(c.yaw));
+        const QVector3D rgt(std::cos(c.yaw), 0.0f, -std::sin(c.yaw));
+        const float targetPitch = ProcMath::clamp(
+            -std::asin(ProcMath::clamp(QVector3D::dotProduct(curN, fwd), -0.72f, 0.72f)), -0.60f, 0.60f);
+        const float targetBank = ProcMath::clamp(
+            -std::asin(ProcMath::clamp(QVector3D::dotProduct(curN, rgt), -0.72f, 0.72f)), -0.60f, 0.60f);
+
+        const float alignK = ProcMath::clamp(dt * 9.0f, 0.0f, 1.0f);
+        c.pitch = ProcMath::mix(c.pitch, targetPitch, alignK);
+        c.bank  = ProcMath::mix(c.bank,  targetBank,  alignK);
+
+        // 5. Sync 8-leg scuttling animation (advances only while moving; walkBlend smoothly zeros when idle)
+        const float targetWalk = ProcMath::clamp(st.currentSpeed / std::max(c.cruiseSpeed * 0.85f, 0.4f), 0.0f, 1.0f);
+        st.walkBlend = ProcMath::mix(st.walkBlend, targetWalk, ProcMath::clamp(dt * 12.0f, 0.0f, 1.0f));
+        if (st.currentSpeed > 0.02f) {
+            c.phase = std::fmod(c.phase + st.currentSpeed * dt * 11.5f, TWO_PI * 16.0f);
+        }
+        c.type = FAUNA_TYPE_CRAB + st.walkBlend * 0.45f;
+    }
+}
+
 void DeepDiveEngine::resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed) {
     auto& fishes  = m_world.fishAgents;
     auto& mantas  = m_world.mantaAgents;
@@ -1448,7 +1733,8 @@ void DeepDiveEngine::resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed
 
     const float pRadius = playerCollisionRadius();
     const float pInvMass = (m_cameraMode == CameraMode::ThirdPersonFish) ? 1.0f
-                                                                         : (m_cameraMode == CameraMode::ThirdPersonManta ? 0.22f : 0.35f);
+                                                                         : (m_cameraMode == CameraMode::ThirdPersonBathyscaphe ? 0.12f
+                                                                                                                               : (m_cameraMode == CameraMode::ThirdPersonManta ? 0.22f : 0.35f));
 
     // Helper: resolve any dynamic sphere against the 7-sphere whale hull (infinite whale mass)
     auto resolveAgainstWhale = [&](QVector3D& pos, QVector3D& vel, float r, float* impactOut) -> bool {
@@ -1623,7 +1909,8 @@ void DeepDiveEngine::resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed
 
     // 8. Player <-> Fish
     const float fishInvMass = 1.0f;
-    const float playerVsFishInvMass = (m_cameraMode == CameraMode::ThirdPersonFish) ? 0.65f : 0.08f;
+    const float playerVsFishInvMass = (m_cameraMode == CameraMode::ThirdPersonFish) ? 0.65f
+                                                                                    : (m_cameraMode == CameraMode::ThirdPersonBathyscaphe ? 0.02f : 0.08f);
     for (auto& f : fishes) {
         if (resolveSpherePair(m_playerPos, m_playerVel, pRadius, playerVsFishInvMass,
                               f.pos, f.vel, effectiveFishRadius(f), fishInvMass,
@@ -1770,12 +2057,13 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
         m_breachCooldown = std::max(0.0f, m_breachCooldown - realDt);
     }
 
-    // 2. Bullet-time time-dilation controller
+    // 2. Bullet-time time-dilation controller (disabled for bathyscaphe)
+    const bool isSub = (m_cameraMode == CameraMode::ThirdPersonBathyscaphe);
     const float preWaveY = ProcMath::sampleWaterWaveHeight(m_playerPos.x(), m_playerPos.z(), m_time);
     const float preAlt   = m_playerPos.y() - preWaveY;
 
     float targetTimeScale = 1.0f;
-    if (m_isAirborne) {
+    if (m_isAirborne && !isSub) {
         m_bulletTimeRealElapsed += realDt;
         const bool inUpperArc = (preAlt > 0.75f) && (m_playerVel.y() > -6.0f || (input.sprint && preAlt > 2.2f));
         if (inUpperArc && m_bulletTimeRealElapsed < 4.5f) {
@@ -1796,7 +2084,7 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     updateWhaleNavigation(simDt, events.whaleCalled);
     refreshWhaleColliders();
 
-    // 4. Integrate player body movement (underwater swimming vs airborne ballistics)
+    // 4. Integrate player body movement (underwater swimming vs airborne ballistics vs bathyscaphe)
     const QVector3D fwd = cameraForward();
     const QVector3D rgt = cameraRight();
     QVector3D wishDir = fwd * input.moveForward
@@ -1821,6 +2109,9 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
         } else if (m_cameraMode == CameraMode::ThirdPersonManta) {
             accel = input.sprint ? 54.0f : 21.0f;
             drag  = 2.35f;
+        } else if (isSub) {
+            accel = input.sprint ? 38.0f : 16.0f;
+            drag  = 2.05f;
         } else {
             accel = input.sprint ? 58.0f : 18.0f;
             drag  = 3.0f;
@@ -1829,68 +2120,101 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
         m_playerVel += wishDir * (accel * simDt);
         m_playerVel *= std::exp(-drag * simDt);
         m_playerPos += m_playerVel * simDt;
-        m_playerPos.setY(m_playerPos.y() + std::sin(m_time * 1.4f) * 0.006f);
 
         const float waveY = ProcMath::sampleWaterWaveHeight(m_playerPos.x(), m_playerPos.z(), m_time);
-        const bool approachingFastUp = input.sprint
-                                       && (m_breachCooldown <= 0.0f)
-                                       && (m_playerPos.y() > waveY - 7.5f)
-                                       && (m_playerVel.y() > 3.2f || (wishDir.y() > 0.22f && m_playerVel.length() > 8.0f));
 
-        // Relax water ceiling only when intentionally sprinting upward to breach
-        const float activeSurfaceMargin = approachingFastUp ? AIRBORNE_SURFACE_MARGIN : playerSurfaceMargin();
-        hitEnv = m_world.collision.resolveSphereCollision(
-            m_playerPos, &m_playerVel,
-            playerCollisionRadius(), playerFloorMargin(), activeSurfaceMargin);
-
-        // Trigger surface breach when crossing the wave surface
-        if (approachingFastUp && m_playerPos.y() >= waveY - 0.15f) {
-            m_isAirborne = true;
-            m_airborneTime = 0.0f;
-            m_airTrailTimer = 0.0f;
-            m_bulletTimeRealElapsed = 0.0f;
-
-            float minLaunchVy = 15.2f;
-            float maxLaunchVy = 21.5f;
-            float vyBoost     = 1.32f;
-            if (m_cameraMode == CameraMode::ThirdPersonFish) {
-                minLaunchVy = 15.8f;
-                maxLaunchVy = 22.5f;
-                vyBoost     = 1.38f;
-            } else if (m_cameraMode == CameraMode::ThirdPersonManta) {
-                minLaunchVy = 14.6f;
-                maxLaunchVy = 20.5f;
-                vyBoost     = 1.28f;
-            }
-
-            const float launchVy = ProcMath::clamp(std::max(m_playerVel.y() * vyBoost, minLaunchVy),
-                                                   minLaunchVy, maxLaunchVy);
-            m_playerVel.setY(launchVy);
-
-            // Preserve a graceful forward arc over the waves
-            QVector3D horizVel(m_playerVel.x(), 0.0f, m_playerVel.z());
-            const float hSpd = horizVel.length();
-            if (hSpd < 7.5f) {
-                QVector3D fwdXZ(fwd.x(), 0.0f, fwd.z());
-                if (fwdXZ.lengthSquared() > 1e-4f) {
-                    fwdXZ.normalize();
-                    m_playerVel.setX(fwdXZ.x() * 7.5f);
-                    m_playerVel.setZ(fwdXZ.z() * 7.5f);
+        if (isSub) {
+            // Buoyant surface riding: conning tower & upper yellow hull bob cleanly on ocean swells
+            const float maxFloatY = waveY - 0.14f;
+            if (m_playerPos.y() > maxFloatY - 0.65f) {
+                if (m_playerPos.y() > maxFloatY) {
+                    const float over = m_playerPos.y() - maxFloatY;
+                    m_playerPos.setY(maxFloatY);
+                    if (m_playerVel.y() > 0.0f) {
+                        m_playerVel.setY(m_playerVel.y() * std::exp(-8.0f * simDt) - over * 3.0f);
+                    }
                 }
+                // Gentle foam wake when cruising along the surface
+                const float horizSpd = std::sqrt(m_playerVel.x() * m_playerVel.x() + m_playerVel.z() * m_playerVel.z());
+                if (horizSpd > 2.8f) {
+                    m_surfaceWakeTimer -= simDt;
+                    if (m_surfaceWakeTimer <= 0.0f) {
+                        m_surfaceWakeTimer = 0.075f;
+                        const QVector3D bowWake = faunaLocalToWorld(m_playerAvatar, QVector3D(0.0f, 0.25f, 1.15f));
+                        spawnSprayBurst(QVector3D(bowWake.x(), waveY + 0.12f, bowWake.z()),
+                                        m_playerVel * 0.25f, 5, 2.6f, 2.2f, 0.72f, 0.62f, 0.85f);
+                    }
+                }
+            } else {
+                m_playerPos.setY(m_playerPos.y() + std::sin(m_time * 1.1f) * 0.004f);
             }
 
-            m_playerPos.setY(std::max(m_playerPos.y(), waveY + 0.35f));
+            hitEnv = m_world.collision.resolveSphereCollision(
+                m_playerPos, &m_playerVel,
+                playerCollisionRadius(), playerFloorMargin(), playerSurfaceMargin());
+        } else {
+            m_playerPos.setY(m_playerPos.y() + std::sin(m_time * 1.4f) * 0.006f);
 
-            events.breachedSurface = true;
-            events.splashIntensity = ProcMath::clamp(m_playerVel.length() / 24.0f, 0.55f, 1.0f);
-            m_splashScreenAmount = std::max(m_splashScreenAmount, 0.88f);
-            m_lensWetness = 1.0f;
+            const bool approachingFastUp = input.sprint
+                                           && (m_breachCooldown <= 0.0f)
+                                           && (m_playerPos.y() > waveY - 7.5f)
+                                           && (m_playerVel.y() > 3.2f || (wishDir.y() > 0.22f && m_playerVel.length() > 8.0f));
 
-            // Erupt a 3D fountain of sea spray & droplets from the breach point
-            const float sprayScale = (m_cameraMode == CameraMode::ThirdPersonManta) ? 1.35f
-                                                                                    : (m_cameraMode == CameraMode::ThirdPersonFish ? 0.85f : 1.05f);
-            const QVector3D breachOrigin(m_playerPos.x(), waveY + 0.25f, m_playerPos.z());
-            spawnSprayBurst(breachOrigin, m_playerVel * 0.42f, 92, 5.4f * sprayScale, 10.5f, sprayScale, 0.44f);
+            // Relax water ceiling only when intentionally sprinting upward to breach
+            const float activeSurfaceMargin = approachingFastUp ? AIRBORNE_SURFACE_MARGIN : playerSurfaceMargin();
+            hitEnv = m_world.collision.resolveSphereCollision(
+                m_playerPos, &m_playerVel,
+                playerCollisionRadius(), playerFloorMargin(), activeSurfaceMargin);
+
+            // Trigger surface breach when crossing the wave surface
+            if (approachingFastUp && m_playerPos.y() >= waveY - 0.15f) {
+                m_isAirborne = true;
+                m_airborneTime = 0.0f;
+                m_airTrailTimer = 0.0f;
+                m_bulletTimeRealElapsed = 0.0f;
+
+                float minLaunchVy = 15.2f;
+                float maxLaunchVy = 21.5f;
+                float vyBoost     = 1.32f;
+                if (m_cameraMode == CameraMode::ThirdPersonFish) {
+                    minLaunchVy = 15.8f;
+                    maxLaunchVy = 22.5f;
+                    vyBoost     = 1.38f;
+                } else if (m_cameraMode == CameraMode::ThirdPersonManta) {
+                    minLaunchVy = 14.6f;
+                    maxLaunchVy = 20.5f;
+                    vyBoost     = 1.28f;
+                }
+
+                const float launchVy = ProcMath::clamp(std::max(m_playerVel.y() * vyBoost, minLaunchVy),
+                                                       minLaunchVy, maxLaunchVy);
+                m_playerVel.setY(launchVy);
+
+                // Preserve a graceful forward arc over the waves
+                QVector3D horizVel(m_playerVel.x(), 0.0f, m_playerVel.z());
+                const float hSpd = horizVel.length();
+                if (hSpd < 7.5f) {
+                    QVector3D fwdXZ(fwd.x(), 0.0f, fwd.z());
+                    if (fwdXZ.lengthSquared() > 1e-4f) {
+                        fwdXZ.normalize();
+                        m_playerVel.setX(fwdXZ.x() * 7.5f);
+                        m_playerVel.setZ(fwdXZ.z() * 7.5f);
+                    }
+                }
+
+                m_playerPos.setY(std::max(m_playerPos.y(), waveY + 0.35f));
+
+                events.breachedSurface = true;
+                events.splashIntensity = ProcMath::clamp(m_playerVel.length() / 24.0f, 0.55f, 1.0f);
+                m_splashScreenAmount = std::max(m_splashScreenAmount, 0.88f);
+                m_lensWetness = 1.0f;
+
+                // Erupt a 3D fountain of sea spray & droplets from the breach point
+                const float sprayScale = (m_cameraMode == CameraMode::ThirdPersonManta) ? 1.35f
+                                                                                        : (m_cameraMode == CameraMode::ThirdPersonFish ? 0.85f : 1.05f);
+                const QVector3D breachOrigin(m_playerPos.x(), waveY + 0.25f, m_playerPos.z());
+                spawnSprayBurst(breachOrigin, m_playerVel * 0.42f, 92, 5.4f * sprayScale, 10.5f, sprayScale, 0.44f);
+            }
         }
     } else {
         // Airborne ballistic arc with gentle horizontal air-steer
@@ -1965,10 +2289,11 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
 
     m_playerColliding = hitEnv;
 
-    // 5. Step underwater fauna & soaring seagulls, then resolve mutual fauna & player collisions
+    // 5. Step underwater fauna, soaring seagulls & shoreline crabs, then resolve mutual collisions
     updateFaunaAgents(simDt);
     updateAnglerAgents(simDt);
     updateSeagullAgents(simDt);
+    updateCrabAgents(simDt);
 
     float maxImpactSpeed = hitEnv ? preCollisionSpeed : 0.0f;
     resolveFaunaAndPlayerCollisions(maxImpactSpeed);
@@ -1979,8 +2304,8 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     }
     m_wasPlayerColliding = m_playerColliding;
 
-    // 6. Sync third-person avatar orientation and compute collision-aware camera position
-    updatePlayerAvatarAndCamera(realDt, simDt, wishDir, isMoving);
+    // 6. Sync third-person avatar orientation, bathyscaphe headlights, and collision-aware camera position
+    updatePlayerAvatarAndCamera(realDt, simDt, wishDir, isMoving, input.sprint);
 
     // 7. Track camera's own crossing of the ocean surface (distinct from avatar in 3rd person)
     m_camWaterHeight = ProcMath::sampleWaterWaveHeight(m_camPos.x(), m_camPos.z(), m_time);
@@ -2009,7 +2334,7 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     if (m_isAirborne) {
         targetFovOffset = 2.5f - m_bulletTimeFactor * 5.5f; // Slight launch kick -> focused slow-mo framing
     } else if (input.sprint && isMoving) {
-        targetFovOffset = 4.5f;
+        targetFovOffset = isSub ? 2.6f : 4.5f;
     }
     m_dynamicFovOffset = ProcMath::mix(m_dynamicFovOffset, targetFovOffset, ProcMath::clamp(realDt * 5.0f, 0.0f, 1.0f));
 

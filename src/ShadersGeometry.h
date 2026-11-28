@@ -8,7 +8,7 @@ namespace Shaders {
 
 inline const char* ShadowEnvVert = R"(#version 330 core
 layout(location = 0) in vec3 aPos;
-layout(location = 3) in vec2 aParam; // x: 0=rock, 1=wood, 2=reef/grass, 3=kelp, 4=abyssalGlow, 5=kelpVesicle, 6=cliffGrass; y: sway
+layout(location = 3) in vec2 aParam; // x: 0=rock, 1=wood, 2=reef/grass, 3=kelp, 4=abyssalGlow, 5=kelpVesicle, 6=cliffGrass, 7=gold, 8=iron; y: sway
 
 uniform mat4 uLightSpaceMatrix;
 uniform float uTime;
@@ -71,7 +71,7 @@ void main() {
 
     vec3 pos = (rotY * rotX * rotZ) * localPos + aInstPosScaleXZ.xyz;
 
-    if (aParam.x > 5.5) {
+    if (aParam.x > 5.5 && aParam.x < 6.5) {
         // Above-water coastal grass swaying in travelling sea-breeze gusts
         float h = clamp(aParam.y, 0.0, 1.0);
         float bend = h * h;
@@ -91,7 +91,7 @@ void main() {
         pos.x += swayXZ.x;
         pos.z += swayXZ.y;
         pos.y -= length(swayXZ) * 0.26 * h;
-    } else if (aParam.x > 4.5 || (aParam.x > 2.5 && aParam.x < 3.5)) {
+    } else if ((aParam.x > 4.5 && aParam.x < 5.5) || (aParam.x > 2.5 && aParam.x < 3.5)) {
         float h = clamp(aParam.y, 0.0, 1.0);
         float phase = uTime * 1.10 + aInstPosScaleXZ.x * 0.11 + aInstPosScaleXZ.z * 0.09;
         float hCurve = h * sqrt(h);
@@ -100,7 +100,7 @@ void main() {
         float flutter = sin(uTime * 2.6 + pos.y * 0.9 + aPos.x * 1.4) * 0.12 * h;
         pos.x += swayX + flutter;
         pos.z += swayZ + flutter;
-    } else if (aParam.x > 1.5 && aParam.y > 0.01) {
+    } else if (aParam.x > 1.5 && aParam.x < 2.5 && aParam.y > 0.01) {
         float h = clamp(aParam.y, 0.0, 1.0);
         float phase = uTime * 1.85 + pos.x * 0.30 + pos.z * 0.26;
         float bend = h * sqrt(h);
@@ -115,7 +115,7 @@ void main() {
 inline const char* ShadowFaunaVert = R"(#version 330 core
 layout(location = 0) in vec3 aPos;
 layout(location = 3) in vec4 aInstPosScale;
-layout(location = 4) in vec4 aInstRotPhase;  // x: yaw, y: phase, z: type (0=fish, 1=manta, 2=whale, 3=angler, 4=seagull), w: bank
+layout(location = 4) in vec4 aInstRotPhase;  // x: yaw, y: phase, z: type (0=fish, 1=manta, 2=whale, 3=angler, 4=seagull, 5=bathyscaphe, 6=crab), w: bank
 layout(location = 5) in vec4 aInstPitchTint; // x: pitch, yzw: tint
 
 uniform mat4 uLightSpaceMatrix;
@@ -126,6 +126,10 @@ void main() {
 
     if (aInstRotPhase.z < 0.5) {
         float phase = aInstRotPhase.y + uTime * 9.5;
+        float pecW = smoothstep(0.165, 0.36, abs(localPos.x));
+        float finBeat = phase * 0.85 + 1.1;
+        localPos.z += sin(finBeat) * 0.055 * pecW;
+        localPos.y += cos(finBeat) * 0.032 * pecW;
         float tailWeight = smoothstep(0.35, -0.75, localPos.z);
         localPos.x += sin(phase - localPos.z * 3.8) * 0.14 * tailWeight;
     } else if (aInstRotPhase.z < 1.5) {
@@ -151,7 +155,7 @@ void main() {
         float lureW = smoothstep(0.45, 1.35, localPos.z) * smoothstep(0.15, 0.85, localPos.y);
         localPos.x += sin(uTime * 2.1 + aInstRotPhase.y) * 0.09 * lureW;
         localPos.y += cos(uTime * 1.7 + aInstRotPhase.y) * 0.07 * lureW;
-    } else {
+    } else if (aInstRotPhase.z < 4.5) {
         // Seagull: brief energetic wingbeat burst alternating with long serene gliding
         float cycle = fract(uTime * 0.14 + aInstRotPhase.y * 0.13);
         float flapEnv = smoothstep(0.0, 0.08, cycle) * (1.0 - smoothstep(0.28, 0.40, cycle));
@@ -167,6 +171,29 @@ void main() {
 
         localPos.y += flapY + bodyBob + glideY;
         localPos.x *= (1.0 - 0.08 * abs(sin(beatPhase - w * 0.8)) * w * flapEnv);
+    } else if (aInstRotPhase.z < 5.5) {
+        // Bathyscaphe: rigid pressure hull with spinning stern propeller
+        if (localPos.z < -1.52 && length(localPos.xy) < 0.35) {
+            float ang = aInstRotPhase.y;
+            float cs = cos(ang), sn = sin(ang);
+            localPos.xy = vec2(cs * localPos.x - sn * localPos.y,
+                               sn * localPos.x + cs * localPos.y);
+        }
+    } else {
+        // Crab: alternating 8-leg scuttling gait modulated by walkAmp in fractional type
+        float walkAmp = clamp((aInstRotPhase.z - 6.0) / 0.45, 0.0, 1.0);
+        float isLeg = smoothstep(0.30, 0.24, localPos.z) * smoothstep(0.42, 0.58, abs(localPos.x));
+        if (walkAmp > 0.001 && isLeg > 0.001) {
+            float legPhase = aInstRotPhase.y + localPos.z * 21.0 + (localPos.x >= 0.0 ? 0.0 : 3.1415926);
+            localPos.y += max(0.0, sin(legPhase)) * 0.14 * isLeg * walkAmp;
+            localPos.x += cos(legPhase) * 0.095 * isLeg * walkAmp;
+            localPos.z += cos(legPhase) * 0.035 * isLeg * walkAmp;
+        }
+        float isClaw = smoothstep(0.28, 0.44, localPos.z);
+        if (isClaw > 0.001) {
+            float idleBob = sin(uTime * 2.5 + aInstPosScale.x * 1.3 + aInstPosScale.z * 0.9) * 0.022;
+            localPos.y += idleBob * isClaw;
+        }
     }
 
     localPos *= aInstPosScale.w;
@@ -298,7 +325,7 @@ void main() {
     vec3 pos  = rot * localPos + aInstPosScaleXZ.xyz;
     vec3 norm = normalize(rot * localN);
 
-    if (aParam.x > 5.5) {
+    if (aParam.x > 5.5 && aParam.x < 6.5) {
         // Above-water coastal grass swaying in travelling sea-breeze gusts
         float h = clamp(aParam.y, 0.0, 1.0);
         float bend = h * h;
@@ -320,7 +347,7 @@ void main() {
         pos.z += swayXZ.y;
         pos.y -= length(swayXZ) * 0.26 * h;
         norm = normalize(norm + vec3(swayXZ.x * 0.42, 0.0, swayXZ.y * 0.42));
-    } else if (aParam.x > 4.5 || (aParam.x > 2.5 && aParam.x < 3.5)) {
+    } else if ((aParam.x > 4.5 && aParam.x < 5.5) || (aParam.x > 2.5 && aParam.x < 3.5)) {
         float h = clamp(aParam.y, 0.0, 1.0);
         float phase = uTime * 1.10 + aInstPosScaleXZ.x * 0.11 + aInstPosScaleXZ.z * 0.09;
         float hCurve = h * sqrt(h);
@@ -330,7 +357,7 @@ void main() {
         pos.x += swayX + flutter;
         pos.z += swayZ + flutter;
         norm = normalize(norm + vec3(swayX * 0.14, 0.0, swayZ * 0.14));
-    } else if (aParam.x > 3.5) {
+    } else if (aParam.x > 3.5 && aParam.x < 4.5) {
         float h = clamp(aParam.y, 0.0, 1.0);
         float phase = uTime * 1.45 + aInstPosScaleXZ.x * 0.24 + aInstPosScaleXZ.z * 0.22;
         float swayX = sin(phase + h * 2.4) * 0.24 * (h * h);
@@ -338,7 +365,7 @@ void main() {
         pos.x += swayX;
         pos.z += swayZ;
         norm = normalize(norm + vec3(swayX * 0.22, 0.0, swayZ * 0.22));
-    } else if (aParam.x > 1.5 && aParam.y > 0.01) {
+    } else if (aParam.x > 1.5 && aParam.x < 2.5 && aParam.y > 0.01) {
         float h = clamp(aParam.y, 0.0, 1.0);
         float phase = uTime * 1.85 + pos.x * 0.30 + pos.z * 0.26;
         float bend = h * sqrt(h);
@@ -367,7 +394,7 @@ void main() {
 }
 )";
 
-// Shared body for GLSL 330 and GLSL 400 environment fragment shaders (split for MSVC literal limit)
+// Shared body for GLSL 330 and GLSL 400 environment fragment shaders (split for MSVC C2026 16KB literal limit)
 #define DEEPDIVE_ENV_FRAG_PART1 R"(
 in vec3 vWorldPos;
 in vec3 vNormal;
@@ -391,6 +418,9 @@ uniform int uCamAboveWater;
 uniform int uEnableShadows;
 uniform int uLureCount;
 uniform vec3 uLurePos[8];
+uniform vec3 uHeadlightPos;
+uniform vec3 uHeadlightDir;
+uniform vec3 uHeadlightColor;
 
 out vec4 FragColor;
 
@@ -407,6 +437,33 @@ vec3 applyVibrance(vec3 col, float vib) {
     float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
     float boost = mix(vib, 1.0 + (vib - 1.0) * 0.45, sat);
     return clamp(mix(vec3(lum), col, boost), 0.0, 1.28);
+}
+
+vec3 evalBathyscapheHeadlight(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
+                              vec3 specTint, float specPow, float specStrength, float metallic) {
+    if (dot(uHeadlightColor, uHeadlightColor) < 0.0001) return vec3(0.0);
+    vec3 fromH = worldPos - uHeadlightPos;
+    float d2 = dot(fromH, fromH);
+    if (d2 > 4225.0 || d2 < 0.04) return vec3(0.0);
+
+    float d = sqrt(d2);
+    vec3 rayDir = fromH / d;
+    vec3 hDir = normalize(uHeadlightDir);
+    float cosAng = dot(rayDir, hDir);
+    if (cosAng < 0.64) return vec3(0.0);
+
+    float spotCore = smoothstep(0.83, 0.968, cosAng);
+    float spotHalo = smoothstep(0.64, 0.90, cosAng);
+    float spot = spotCore * 0.86 + spotHalo * 0.14;
+
+    float atten = spot * exp(-d * 0.028) / (1.0 + 0.0065 * d2);
+    vec3 lDir = -rayDir;
+    float ndl = clamp((dot(N, lDir) + 0.20) / 1.20, 0.0, 1.0);
+    vec3 hVec = normalize(lDir + V + vec3(0.0001));
+    float spBase = clamp(dot(N, hVec), 0.0, 1.0);
+    float sp = pow(max(spBase, 0.0001), specPow) * step(0.0002, spBase) * specStrength;
+
+    return (albedo * ndl * (1.0 - metallic * 0.48) + specTint * sp) * uHeadlightColor * (atten * 3.1);
 }
 
 vec3 computeUnderwaterFogColor(vec3 rayDir, vec3 L, float heightFactor, float abyssMask) {
@@ -584,7 +641,10 @@ void main() {
     vec3 V = dist > 0.0001 ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
     vec3 L = normalize(uSunDir);
 
-    bool isCliffGrass = (vParam.x > 5.5);
+    bool isCliffGrass = (vParam.x > 5.5 && vParam.x < 6.5);
+    bool isGoldMetal  = (vParam.x > 6.5 && vParam.x < 7.5);
+    bool isIronMetal  = (vParam.x > 7.5);
+    bool isMetal      = isGoldMetal || isIronMetal;
 
     float waveSurfY = evalWaveSurfY(vWorldPos.xz, uTime);
     float aboveWaterMask = isCliffGrass ? 1.0 : smoothstep(waveSurfY - 0.16, waveSurfY + 0.28, vWorldPos.y);
@@ -604,7 +664,9 @@ void main() {
     blend /= (blend.x + blend.y + blend.z);
 
     vec3 N = geomN;
-    float vibStrength = isCliffGrass ? 1.24 : ((vParam.x > 1.5) ? uVibrance : mix(1.0, uVibrance, 0.50));
+    float vibStrength = isCliffGrass ? 1.24
+                      : (isMetal ? 1.08
+                      : ((vParam.x > 1.5) ? uVibrance : mix(1.0, uVibrance, 0.50)));
     vec3 baseCol = applyVibrance(clamp(vColor, 0.0, 1.0), vibStrength);
     float ao = 1.0;
     float rockDetailH = 0.5;
@@ -693,8 +755,27 @@ void main() {
     } else if (isCliffGrass) {
         // Rich root-to-tip ambient occlusion for sunlit coastal grass blades
         ao = mix(0.34, 1.0, smoothstep(0.0, 0.62, clamp(vParam.y, 0.0, 1.0)));
+    } else if (isMetal) {
+        const mat2 rotM = mat2(0.800, -0.600, 0.600, 0.800);
+        vec3 pMet;
+        float hMet, cMet;
+        sampleTriplanarDetailRot(uRockTex, vWorldPos * (isGoldMetal ? 3.4 : 1.75), blend, rotM, vec2(0.13, 0.57), pMet, hMet, cMet);
+        N = normalize(geomN + pMet * (isGoldMetal ? 0.18 : 0.34));
+        rockDetailH = hMet;
+        rockCrevice = cMet;
+        if (isGoldMetal) {
+            ao = 0.84 + hMet * 0.16;
+            baseCol = mix(baseCol, vec3(1.0, 0.80, 0.24), 0.30) * (0.88 + hMet * 0.24);
+        } else {
+            // Forged iron chest bands with subtle marine patina in recesses
+            ao = 0.66 + cMet * 0.34;
+            vec3 patina = vec3(0.11, 0.24, 0.22);
+            baseCol = mix(patina, baseCol * (0.76 + hMet * 0.44), smoothstep(0.22, 0.68, hMet));
+        }
     }
+)"
 
+#define DEEPDIVE_ENV_FRAG_PART3 R"(
     float shadow = calcUnderwaterShadow(vLightSpacePos, geomN, L);
     float directShadow = mix(0.14, 1.0, shadow);
 
@@ -730,10 +811,36 @@ void main() {
                             clamp(hemi * 0.55 + depthAtten * 0.45, 0.0, 1.0) * mix(0.48, 1.0, shadow));
     ambientColor *= ambSurvival;
 
-    vec3 litColor = baseCol * ao * (ambientColor * 0.70 + sunColor * wrapDiff * 1.14 * directShadow * sunSurvival)
-                  + sunColor * spec
-                  + uWaterColorShallow * rim * depthAtten;
-    litColor += sunColor * caust * caustMask * 0.94;
+    vec3 litColor;
+    if (isGoldMetal) {
+        vec3 goldF0 = vec3(1.0, 0.82, 0.28);
+        float ndl = clamp(dot(N, L), 0.0, 1.0);
+        float fresnel = pow(rimBase, 4.0);
+        float spBroad = pow(max(specBase, 0.0001), 22.0) * step(0.0002, specBase) * 1.15;
+        float spSharp = pow(max(specBase, 0.0001), 96.0) * step(0.0002, specBase) * 2.35;
+        // Coin-edge micro-glint triggered by caustics and viewing angle
+        float coinSparkle = smoothstep(0.68, 0.94, rockDetailH) * (0.35 + 0.65 * caust)
+                          * (0.45 + 0.55 * pow(max(specBase, 0.0001), 12.0));
+        vec3 envRefl = mix(uWaterColorDeep * 0.95, uWaterColorShallow * 1.45 + sunColor * 0.45, hemi)
+                     * ambSurvival;
+
+        litColor = baseCol * ao * (ambientColor * 0.48 + sunColor * (ndl * 0.85 + 0.15) * directShadow * sunSurvival)
+                 + goldF0 * envRefl * (0.42 + 0.58 * fresnel) * ao
+                 + goldF0 * sunColor * (spBroad + spSharp) * directShadow * sunSurvival
+                 + goldF0 * sunColor * (caust * caustMask * 1.65 + coinSparkle * 0.90 * depthAtten * sunSurvival);
+    } else if (isIronMetal) {
+        float spIron = pow(max(specBase, 0.0001), 42.0) * step(0.0002, specBase) * 0.72 * ao * directShadow * sunSurvival;
+        float ironFres = pow(rimBase, 4.0) * 0.32 * ambSurvival;
+        litColor = baseCol * ao * (ambientColor * 0.64 + sunColor * wrapDiff * 1.05 * directShadow * sunSurvival)
+                 + mix(vec3(0.55, 0.62, 0.68), sunColor, 0.55) * spIron
+                 + uWaterColorShallow * ironFres * depthAtten
+                 + sunColor * caust * caustMask * 0.55;
+    } else {
+        litColor = baseCol * ao * (ambientColor * 0.70 + sunColor * wrapDiff * 1.14 * directShadow * sunSurvival)
+                 + sunColor * spec
+                 + uWaterColorShallow * rim * depthAtten;
+        litColor += sunColor * caust * caustMask * 0.94;
+    }
 
     if (vParam.x > 2.5 && vParam.x < 3.5) {
         vec3 kelpSssCol = mix(baseCol * 1.25, vec3(0.56, 0.94, 0.34), 0.45);
@@ -745,8 +852,8 @@ void main() {
     // True HDR daylight shading: crisp key-to-fill contrast, deep crevices, glossy wet shoreline & glowing grass
     if (aboveWaterMask > 0.005) {
         float aboveH = max(vWorldPos.y - waveSurfY, 0.0);
-        float wetBand = isCliffGrass ? 0.0
-                                     : ((1.0 - smoothstep(0.15, 2.55, aboveH)) * smoothstep(-0.15, 0.08, vWorldPos.y - waveSurfY));
+        float wetBand = (isCliffGrass || isMetal) ? 0.0
+                                                  : ((1.0 - smoothstep(0.15, 2.55, aboveH)) * smoothstep(-0.15, 0.08, vWorldPos.y - waveSurfY));
 
         vec3 dayAlbedo = baseCol * mix(1.0, 0.38, wetBand * (vParam.x < 1.5 ? 1.0 : 0.25));
         float dayAO = mix(ao, pow(max(ao, 0.01), 1.32), (vParam.x < 1.5) ? 0.85 : 0.45);
@@ -805,6 +912,16 @@ void main() {
         }
     }
 
+    // Bathyscaphe twin-headlight spotlight (illuminates wrecks, chests, gold coins & abyssal trenches)
+    if (underwaterMask > 0.01) {
+        vec3 hlSpecTint = isGoldMetal ? vec3(1.0, 0.84, 0.34) : (isIronMetal ? vec3(0.75, 0.80, 0.85) : vec3(0.95, 0.98, 1.0));
+        float hlSpecPow = isGoldMetal ? 64.0 : (isIronMetal ? 38.0 : 24.0);
+        float hlSpecStr = isGoldMetal ? 2.40 : (isIronMetal ? 0.85 : 0.28);
+        float hlMetal   = isGoldMetal ? 0.90 : (isIronMetal ? 0.60 : 0.0);
+        litColor += evalBathyscapheHeadlight(vWorldPos, N, V, baseCol * ao,
+                                             hlSpecTint, hlSpecPow, hlSpecStr, hlMetal) * underwaterMask;
+    }
+
     vec3 lureCol = vec3(0.45, 1.25, 1.15);
     for (int i = 0; i < uLureCount; ++i) {
         vec3 toL = uLurePos[i] - vWorldPos;
@@ -857,15 +974,18 @@ void main() {
 inline const char* EnvironmentFrag =
     "#version 330 core\n"
     DEEPDIVE_ENV_FRAG_PART1
-        DEEPDIVE_ENV_FRAG_PART2;
+        DEEPDIVE_ENV_FRAG_PART2
+            DEEPDIVE_ENV_FRAG_PART3;
 
 inline const char* EnvironmentFrag400 =
     "#version 400 core\n"
     DEEPDIVE_ENV_FRAG_PART1
-        DEEPDIVE_ENV_FRAG_PART2;
+        DEEPDIVE_ENV_FRAG_PART2
+            DEEPDIVE_ENV_FRAG_PART3;
 
 #undef DEEPDIVE_ENV_FRAG_PART1
 #undef DEEPDIVE_ENV_FRAG_PART2
+#undef DEEPDIVE_ENV_FRAG_PART3
 
 // ============================================================================
 // HARDWARE TESSELLATION SHADERS (OpenGL 4.0 Core — Terrain LOD0 + Rock LOD0)
@@ -1149,20 +1269,25 @@ void main() {
     vec4 swayInfo = b.x * vSwayInfo_TES[0] + b.y * vSwayInfo_TES[1] + b.z * vSwayInfo_TES[2];
 
     float dist = length(uCamPos - pLin);
-    float minDot = min(min(dot(n0, n1), dot(n1, n2)), dot(n2, n0));
-    float creaseGuard = smoothstep(0.28, 0.72, minDot);
+
+    // Crack-free per-edge Phong terms: each edge depends solely on its two endpoints & normals
+    vec3 e01 = -dot(p1 - p0, n0) * n0 - dot(p0 - p1, n1) * n1;
+    vec3 e12 = -dot(p2 - p1, n1) * n1 - dot(p1 - p2, n2) * n2;
+    vec3 e20 = -dot(p0 - p2, n2) * n2 - dot(p2 - p0, n0) * n0;
+    float c01 = smoothstep(0.28, 0.72, dot(n0, n1));
+    float c12 = smoothstep(0.28, 0.72, dot(n1, n2));
+    float c20 = smoothstep(0.28, 0.72, dot(n2, n0));
 
     vec3 pos = pLin;
 
     if (param.x < 1.5) {
-        // Rocks & crags: Phong silhouette smoothing + triplanar displacement
+        // Rocks & crags: crack-free per-edge Phong silhouette smoothing + triplanar displacement
         float fade = 1.0 - smoothstep(18.0, 105.0, dist);
         if (fade > 0.001) {
-            vec3 q0 = pLin - dot(pLin - p0, n0) * n0;
-            vec3 q1 = pLin - dot(pLin - p1, n1) * n1;
-            vec3 q2 = pLin - dot(pLin - p2, n2) * n2;
-            vec3 pPhong = b.x * q0 + b.y * q1 + b.z * q2;
-            pos = mix(pLin, pPhong, 0.55 * fade * mix(0.25, 1.0, creaseGuard));
+            vec3 phongDelta = b.x * b.y * mix(0.25, 1.0, c01) * e01
+                            + b.y * b.z * mix(0.25, 1.0, c12) * e12
+                            + b.z * b.x * mix(0.25, 1.0, c20) * e20;
+            pos = pLin + phongDelta * (0.55 * fade);
 
             vec3 blend = max(abs(norm), vec3(0.0001));
             blend = blend * blend;
@@ -1176,17 +1301,16 @@ void main() {
             pos += norm * ((h - 0.5) * 0.26 * fade);
         }
     } else {
-        // Flora: gentle crease-safe Phong smoothing + smooth post-tessellation sway
+        // Flora: crack-free per-edge Phong smoothing + smooth post-tessellation sway
         float fade = 1.0 - smoothstep(10.0, 56.0, dist);
-        if (fade > 0.001 && creaseGuard > 0.001) {
-            vec3 q0 = pLin - dot(pLin - p0, n0) * n0;
-            vec3 q1 = pLin - dot(pLin - p1, n1) * n1;
-            vec3 q2 = pLin - dot(pLin - p2, n2) * n2;
-            vec3 pPhong = b.x * q0 + b.y * q1 + b.z * q2;
-            pos = mix(pLin, pPhong, 0.42 * creaseGuard * fade);
+        if (fade > 0.001) {
+            vec3 phongDelta = b.x * b.y * c01 * e01
+                            + b.y * b.z * c12 * e12
+                            + b.z * b.x * c20 * e20;
+            pos = pLin + phongDelta * (0.42 * fade);
         }
 
-        if (param.x > 5.5) {
+        if (param.x > 5.5 && param.x < 6.5) {
             float h = clamp(param.y, 0.0, 1.0);
             float bend = h * h;
             vec2 windDir  = vec2(0.84, 0.54);
@@ -1206,7 +1330,7 @@ void main() {
             pos.z += swayXZ.y;
             pos.y -= length(swayXZ) * 0.26 * h;
             norm = safeNorm(norm + vec3(swayXZ.x * 0.42, 0.0, swayXZ.y * 0.42));
-        } else if (param.x > 4.5 || (param.x > 2.5 && param.x < 3.5)) {
+        } else if ((param.x > 4.5 && param.x < 5.5) || (param.x > 2.5 && param.x < 3.5)) {
             float h = clamp(param.y, 0.0, 1.0);
             float phase = uTime * 1.10 + swayInfo.x * 0.11 + swayInfo.y * 0.09;
             float hCurve = h * sqrt(h);
@@ -1216,7 +1340,7 @@ void main() {
             pos.x += swayX + flutter;
             pos.z += swayZ + flutter;
             norm = safeNorm(norm + vec3(swayX * 0.14, 0.0, swayZ * 0.14));
-        } else if (param.x > 3.5) {
+        } else if (param.x > 3.5 && param.x < 4.5) {
             float h = clamp(param.y, 0.0, 1.0);
             float phase = uTime * 1.45 + swayInfo.x * 0.24 + swayInfo.y * 0.22;
             float swayX = sin(phase + h * 2.4) * 0.24 * (h * h);
@@ -1224,7 +1348,7 @@ void main() {
             pos.x += swayX;
             pos.z += swayZ;
             norm = safeNorm(norm + vec3(swayX * 0.22, 0.0, swayZ * 0.22));
-        } else if (param.x > 1.5 && param.y > 0.01) {
+        } else if (param.x > 1.5 && param.x < 2.5 && param.y > 0.01) {
             float h = clamp(param.y, 0.0, 1.0);
             float phase = uTime * 1.85 + pos.x * 0.30 + pos.z * 0.26;
             float bend = h * sqrt(h);
@@ -1246,7 +1370,7 @@ void main() {
 )";
 
 // ============================================================================
-// MARINE & AERIAL FAUNA SHADERS (Fish, Manta Rays, Whale, Anglerfish, Seagulls)
+// MARINE & AERIAL FAUNA SHADERS (Fish, Mantas, Whale, Anglers, Gulls, Sub, Crabs)
 // ============================================================================
 
 inline const char* FaunaVert = R"(#version 330 core
@@ -1254,7 +1378,7 @@ layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec3 aColor;
 layout(location = 3) in vec4 aInstPosScale;
-layout(location = 4) in vec4 aInstRotPhase;  // x: yaw, y: phase, z: type (0=fish, 1=manta, 2=whale, 3=angler, 4=seagull), w: bank
+layout(location = 4) in vec4 aInstRotPhase;  // x: yaw, y: phase, z: type (0=fish, 1=manta, 2=whale, 3=angler, 4=seagull, 5=bathyscaphe, 6=crab), w: bank
 layout(location = 5) in vec4 aInstPitchTint; // x: pitch, yzw: colorTint
 
 uniform mat4 uViewProj;
@@ -1274,6 +1398,10 @@ void main() {
 
     if (aInstRotPhase.z < 0.5) {
         float phase = aInstRotPhase.y + uTime * 9.5;
+        float pecW = smoothstep(0.165, 0.36, abs(localPos.x));
+        float finBeat = phase * 0.85 + 1.1;
+        localPos.z += sin(finBeat) * 0.055 * pecW;
+        localPos.y += cos(finBeat) * 0.032 * pecW;
         float tailWeight = smoothstep(0.35, -0.75, localPos.z);
         float wave = sin(phase - localPos.z * 3.8) * 0.14 * tailWeight;
         float dWaveDz = -3.8 * cos(phase - localPos.z * 3.8) * 0.14 * tailWeight;
@@ -1328,7 +1456,7 @@ void main() {
         float lureW = smoothstep(0.45, 1.35, localPos.z) * smoothstep(0.15, 0.85, localPos.y);
         localPos.x += sin(uTime * 2.1 + aInstRotPhase.y) * 0.09 * lureW;
         localPos.y += cos(uTime * 1.7 + aInstRotPhase.y) * 0.07 * lureW;
-    } else {
+    } else if (aInstRotPhase.z < 4.5) {
         // Seagull: alternating wingbeat bursts & soaring glides with articulated outer wing lag
         float cycle = fract(uTime * 0.14 + aInstRotPhase.y * 0.13);
         float flapEnv = smoothstep(0.0, 0.08, cycle) * (1.0 - smoothstep(0.28, 0.40, cycle));
@@ -1355,6 +1483,31 @@ void main() {
         localPos.y += flapY + bodyBob + glideY;
         localPos.x *= (1.0 - 0.08 * abs(sin(beatPhase - w * 0.8)) * w * flapEnv);
         localN = normalize(vec3(localN.x - dFlapDx * localN.y, localN.y, localN.z));
+    } else if (aInstRotPhase.z < 5.5) {
+        // Bathyscaphe: rigid hull + spinning 4-blade stern propeller around local Z axis
+        if (localPos.z < -1.52 && length(localPos.xy) < 0.35) {
+            float ang = aInstRotPhase.y;
+            float cs = cos(ang), sn = sin(ang);
+            localPos.xy = vec2(cs * localPos.x - sn * localPos.y,
+                               sn * localPos.x + cs * localPos.y);
+            localN.xy   = vec2(cs * localN.x - sn * localN.y,
+                               sn * localN.x + cs * localN.y);
+        }
+    } else {
+        // Crab: alternating 8-leg scuttling gait (walkAmp in fractional type prevents running in place)
+        float walkAmp = clamp((aInstRotPhase.z - 6.0) / 0.45, 0.0, 1.0);
+        float isLeg = smoothstep(0.30, 0.24, localPos.z) * smoothstep(0.42, 0.58, abs(localPos.x));
+        if (walkAmp > 0.001 && isLeg > 0.001) {
+            float legPhase = aInstRotPhase.y + localPos.z * 21.0 + (localPos.x >= 0.0 ? 0.0 : 3.1415926);
+            localPos.y += max(0.0, sin(legPhase)) * 0.14 * isLeg * walkAmp;
+            localPos.x += cos(legPhase) * 0.095 * isLeg * walkAmp;
+            localPos.z += cos(legPhase) * 0.035 * isLeg * walkAmp;
+        }
+        float isClaw = smoothstep(0.28, 0.44, localPos.z);
+        if (isClaw > 0.001) {
+            float idleBob = sin(uTime * 2.5 + aInstPosScale.x * 1.3 + aInstPosScale.z * 0.9) * 0.022;
+            localPos.y += idleBob * isClaw;
+        }
     }
 
     localPos *= aInstPosScale.w;
@@ -1386,7 +1539,8 @@ void main() {
 }
 )";
 
-#define DEEPDIVE_FAUNA_FRAG_BODY R"(
+// Shared body for GLSL 330 and GLSL 400 fauna fragment shaders (split for MSVC C2026 16KB literal limit)
+#define DEEPDIVE_FAUNA_FRAG_PART1 R"(
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec3 vColor;
@@ -1410,6 +1564,9 @@ uniform int uCamAboveWater;
 uniform int uEnableShadows;
 uniform int uLureCount;
 uniform vec3 uLurePos[8];
+uniform vec3 uHeadlightPos;
+uniform vec3 uHeadlightDir;
+uniform vec3 uHeadlightColor;
 
 out vec4 FragColor;
 
@@ -1433,6 +1590,27 @@ vec3 applyVibrance(vec3 col, float vib) {
     float sat = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
     float boost = mix(vib, 1.0 + (vib - 1.0) * 0.45, sat);
     return clamp(mix(vec3(lum), col, boost), 0.0, 1.25);
+}
+
+vec3 evalFaunaHeadlight(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float specPow, float specStr) {
+    if (dot(uHeadlightColor, uHeadlightColor) < 0.0001) return vec3(0.0);
+    vec3 fromH = worldPos - uHeadlightPos;
+    float d2 = dot(fromH, fromH);
+    if (d2 > 4225.0 || d2 < 0.04) return vec3(0.0);
+
+    float d = sqrt(d2);
+    vec3 rayDir = fromH / d;
+    float cosAng = dot(rayDir, normalize(uHeadlightDir));
+    if (cosAng < 0.64) return vec3(0.0);
+
+    float spot = smoothstep(0.83, 0.968, cosAng) * 0.86 + smoothstep(0.64, 0.90, cosAng) * 0.14;
+    float atten = spot * exp(-d * 0.028) / (1.0 + 0.0065 * d2);
+    vec3 lDir = -rayDir;
+    float ndl = clamp((dot(N, lDir) + 0.25) / 1.25, 0.0, 1.0);
+    vec3 hVec = normalize(lDir + V + vec3(0.0001));
+    float spBase = clamp(dot(N, hVec), 0.0, 1.0);
+    float sp = pow(max(spBase, 0.0001), specPow) * step(0.0002, spBase) * specStr;
+    return (albedo * ndl + vec3(sp)) * uHeadlightColor * (atten * 3.0);
 }
 
 vec3 computeUnderwaterFogColor(vec3 rayDir, vec3 L, float heightFactor, float abyssMask) {
@@ -1514,7 +1692,9 @@ float sampleFaunaShadow(vec4 lightSpacePos, vec3 N, vec3 L) {
     }
     return shadow / 9.0;
 }
+)"
 
+#define DEEPDIVE_FAUNA_FRAG_PART2 R"(
 void main() {
     vec3 N = length(vNormal) > 0.0001 ? normalize(vNormal) : vec3(0.0, 1.0, 0.0);
     if (!gl_FrontFacing) N = -N;
@@ -1523,7 +1703,10 @@ void main() {
     vec3 V = dist > 0.0001 ? (viewVec / dist) : vec3(0.0, 0.0, 1.0);
     vec3 L = normalize(uSunDir);
 
-    bool isSeagull = (vFaunaType > 3.5);
+    bool isSeagull     = (vFaunaType > 3.5 && vFaunaType < 4.5);
+    bool isBathyscaphe = (vFaunaType > 4.5 && vFaunaType < 5.5);
+    bool isCrab        = (vFaunaType > 5.5);
+
     vec3 H = normalize(L + V + vec3(0.0001));
     float specBase = clamp(dot(N, H), 0.0, 1.0);
     float rimBase  = clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0);
@@ -1577,23 +1760,80 @@ void main() {
     vec3 ambient = mix(uWaterColorDeep, uWaterColorShallow * 1.05, depthAtten) * ambSurvival;
     vec3 sunColor = uSunColor;
 
-    vec3 baseCol = applyVibrance(clamp(vColor, 0.0, 1.0), uVibrance);
-    vec3 lit = baseCol * (ambient * 0.78 + sunColor * diff * 0.98) + sunColor * (spec + rim + caust * 0.55);
+    vec3 baseCol = applyVibrance(clamp(vColor, 0.0, 1.0), isBathyscaphe ? 1.12 : uVibrance);
+    float hlActive = step(0.01, dot(uHeadlightColor, vec3(1.0)));
+    float effectiveEmissive = isBathyscaphe ? (vEmissive * hlActive) : vEmissive;
 
-    // Glistening HDR wet-skin daylight shading for breaching fish/manta and surfacing whale
+    vec3 lit;
+    if (isBathyscaphe) {
+        bool isLensOff = (vEmissive > 0.15 && hlActive < 0.5);
+        bool isGlass   = isLensOff || (vEmissive < 0.15 && (vColor.b - vColor.r) > 0.14 && vColor.r < 0.25);
+        bool isPaint   = (!isGlass && vEmissive < 0.15 && vColor.r > 0.42);
+        if (isLensOff) {
+            baseCol = vec3(0.14, 0.18, 0.22);
+        }
+
+        float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+        float clearFres = pow(rimBase, 3.6);
+        vec3 envRefl = mix(uWaterColorDeep * 0.85, uWaterColorShallow * 1.35 + sunColor * 0.35, hemi) * ambSurvival;
+
+        if (isGlass) {
+            // Acrylic spherical viewport dome: dark interior + crisp Fresnel & dual specular
+            float gSpec = pow(max(specBase, 0.0001), 120.0) * step(0.0002, specBase) * 1.85 * shadow * sunSurvival;
+            float gBroad = pow(max(specBase, 0.0001), 24.0) * step(0.0002, specBase) * 0.35 * shadow * sunSurvival;
+            lit = baseCol * (ambient * 0.45 + sunColor * diff * 0.50)
+                + mix(envRefl, vec3(0.68, 0.90, 1.0), 0.35) * (0.28 + 0.85 * clearFres)
+                + sunColor * (gSpec + gBroad + caust * 0.40);
+        } else if (isPaint) {
+            // Glossy marine yellow/accent enamel with clearcoat highlight
+            float pTight = pow(max(specBase, 0.0001), 76.0) * step(0.0002, specBase) * 1.05 * shadow * sunSurvival;
+            float pBroad = pow(max(specBase, 0.0001), 18.0) * step(0.0002, specBase) * 0.36 * shadow * sunSurvival;
+            // Subtle warm hull readability even in deep abyssal trenches
+            vec3 abyssFloorAmb = mix(vec3(0.0), vec3(0.05, 0.06, 0.08), abyssDark);
+            lit = baseCol * (ambient * 0.78 + abyssFloorAmb + sunColor * diff * 1.04)
+                + sunColor * (pTight + pBroad + caust * 0.62)
+                + envRefl * (clearFres * 0.55);
+        } else {
+            // Dark brushed steel skids, ballast frame, hatch & propeller
+            float mSpec = pow(max(specBase, 0.0001), 46.0) * step(0.0002, specBase) * 0.82 * shadow * sunSurvival;
+            lit = baseCol * (ambient * 0.70 + sunColor * diff * 0.95)
+                + mix(vec3(0.62, 0.72, 0.80), sunColor, 0.5) * mSpec
+                + envRefl * (clearFres * 0.45);
+        }
+    } else if (isCrab) {
+        // Coastal crab chitin: glossy wet shell near waves, satin carapace higher on warm rocks
+        float chitinTight = pow(max(specBase, 0.0001), 54.0) * step(0.0002, specBase) * 0.58 * shadow * sunSurvival;
+        lit = baseCol * (ambient * 0.78 + sunColor * diff * 1.02)
+            + sunColor * (chitinTight + rim * 0.75 + caust * 0.52);
+    } else {
+        lit = baseCol * (ambient * 0.78 + sunColor * diff * 0.98) + sunColor * (spec + rim + caust * 0.55);
+    }
+)"
+
+#define DEEPDIVE_FAUNA_FRAG_PART3 R"(
+    // Glistening HDR daylight shading for surfacing whale, breaching fish/manta, floating bathyscaphe & shore crabs
     if (aboveWaterMask > 0.005) {
         float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
         vec3 hdrSun  = vec3(2.80, 2.50, 2.02);
         vec3 skyFill = mix(vec3(0.08, 0.28, 0.44), vec3(0.30, 0.56, 0.92), hemi);
         float dayDiff = clamp((dot(N, L) + 0.18) / 1.18, 0.0, 1.0) * mix(0.14, 1.0, shadow);
-        float wetGlint = pow(max(specBase, 0.0001), 110.0) * step(0.0002, specBase) * 2.65 * shadow;
-        float wetBroad = pow(max(specBase, 0.0001), 22.0)  * step(0.0002, specBase) * 0.38 * shadow;
-        float wetFresnel = pow(rimBase, 3.6) * 0.58;
+
+        float wetAmt = isCrab ? (1.0 - smoothstep(0.20, 2.10, max(vWorldPos.y - waveSurfY, 0.0))) : 1.0;
+        float glintPow = isCrab ? mix(42.0, 96.0, wetAmt) : 110.0;
+        float glintStr = isCrab ? mix(0.45, 1.45, wetAmt) : (isBathyscaphe ? 1.85 : 2.65);
+        float wetGlint = pow(max(specBase, 0.0001), glintPow) * step(0.0002, specBase) * glintStr * shadow;
+        float wetBroad = pow(max(specBase, 0.0001), 22.0) * step(0.0002, specBase) * mix(0.16, 0.38, wetAmt) * shadow;
+        float wetFresnel = pow(rimBase, 3.6) * mix(0.18, 0.58, wetAmt);
 
         vec3 dayLit = baseCol * (skyFill * 0.64 + hdrSun * dayDiff * 0.92)
                     + hdrSun * (wetGlint + wetBroad)
                     + mix(vec3(0.42, 0.72, 0.96), vec3(0.84, 0.94, 1.06), hemi) * wetFresnel;
         lit = mix(lit, dayLit, aboveWaterMask);
+    }
+
+    // Bathyscaphe spotlight illuminating nearby fish, mantas, whales, anglers & shoreline crabs
+    if (!isBathyscaphe && underwaterMask > 0.01) {
+        lit += evalFaunaHeadlight(vWorldPos, N, V, baseCol, 36.0, 0.55) * underwaterMask;
     }
 
     vec3 lureCol = vec3(0.45, 1.25, 1.15);
@@ -1613,7 +1853,7 @@ void main() {
     }
 
     float belowSurf = waveSurfY - vWorldPos.y;
-    if (belowSurf > -0.40 && belowSurf < 2.2) {
+    if (!isCrab && belowSurf > -0.40 && belowSurf < 2.2) {
         vec3 fBlend = max(abs(N), vec3(0.0001));
         fBlend = fBlend * fBlend;
         fBlend /= (fBlend.x + fBlend.y + fBlend.z);
@@ -1634,9 +1874,14 @@ void main() {
         lit = mix(lit, surfFoamCol, surfFoam * 0.80);
     }
 
-    float pulse = 0.82 + 0.18 * sin(uTime * 3.4 + vWorldPos.x * 0.2);
-    vec3 emissiveTerm = vColor * vEmissive * pulse * 1.65;
-    lit += emissiveTerm;
+    if (effectiveEmissive > 0.001) {
+        if (isBathyscaphe) {
+            lit += vec3(2.45, 2.20, 1.65) * effectiveEmissive;
+        } else {
+            float pulse = 0.82 + 0.18 * sin(uTime * 3.4 + vWorldPos.x * 0.2);
+            lit += vColor * effectiveEmissive * pulse * 1.65;
+        }
+    }
 
     vec3 outCol;
     if (uCamAboveWater == 1) {
@@ -1644,7 +1889,7 @@ void main() {
         FragColor = vec4(clamp(outCol, 0.0, 32.0), 1.0);
     } else {
         float fogDensity = mix(0.0155 * uFogScale, 0.0220, abyssDark);
-        float emScale = mix(1.0, 0.38, vEmissive);
+        float emScale = mix(1.0, 0.38, effectiveEmissive);
         vec3 transmittance = exp(-dist * emScale * fogDensity * vec3(1.85, 1.06, 0.86));
 
         float camHeightFactor = clamp((uCamPos.y + 34.0) / 62.0, 0.06, 1.0);
@@ -1655,17 +1900,23 @@ void main() {
         FragColor = vec4(clamp(outCol, 0.0, 8.0), 1.0);
     }
 }
-)";
+)"
 
 inline const char* FaunaFrag =
     "#version 330 core\n"
-    DEEPDIVE_FAUNA_FRAG_BODY;
+    DEEPDIVE_FAUNA_FRAG_PART1
+        DEEPDIVE_FAUNA_FRAG_PART2
+            DEEPDIVE_FAUNA_FRAG_PART3;
 
 inline const char* FaunaFrag400 =
     "#version 400 core\n"
-    DEEPDIVE_FAUNA_FRAG_BODY;
+    DEEPDIVE_FAUNA_FRAG_PART1
+        DEEPDIVE_FAUNA_FRAG_PART2
+            DEEPDIVE_FAUNA_FRAG_PART3;
 
-#undef DEEPDIVE_FAUNA_FRAG_BODY
+#undef DEEPDIVE_FAUNA_FRAG_PART1
+#undef DEEPDIVE_FAUNA_FRAG_PART2
+#undef DEEPDIVE_FAUNA_FRAG_PART3
 
 // ============================================================================
 // FAUNA HARDWARE TESSELLATION (OpenGL 4.0 Core — Local Phong + Smooth Motion)
@@ -1754,6 +2005,15 @@ void main() {
         pInstPitchTint = instPitchTint;
         pRot           = rot;
 
+        if (instRotPhase.z > 4.5) {
+            // Keep bathyscaphe hard surfaces & articulated crab legs crisp without Phong inflation
+            gl_TessLevelOuter[0] = 1.0;
+            gl_TessLevelOuter[1] = 1.0;
+            gl_TessLevelOuter[2] = 1.0;
+            gl_TessLevelInner[0] = 1.0;
+            return;
+        }
+
         float nearD, farD, capL;
         if (instRotPhase.z < 0.5) {
             nearD = 4.0;  farD = 22.0;  capL = 3.0; // Reef fish (close-up only)
@@ -1824,30 +2084,38 @@ void main() {
     vec3 localN = safeNorm(b.x * n0 + b.y * n1 + b.z * n2);
     vec3 rawCol = b.x * vRawColor_TES[0] + b.y * vRawColor_TES[1] + b.z * vRawColor_TES[2];
 
-    // Smooth crease-guarded Phong interpolation in local model space before swimming/flying animation
-    vec3 approxWorld = pRot * (pLin * pInstPosScale.w) + pInstPosScale.xyz;
-    float dist = length(uCamPos - approxWorld);
-    float farFade = (pInstRotPhase.z < 0.5) ? 20.0
-                  : (pInstRotPhase.z < 1.5) ? 70.0
-                  : (pInstRotPhase.z < 2.5) ? 140.0
-                  : (pInstRotPhase.z < 3.5) ? 60.0 : 80.0;
-    float fade = 1.0 - smoothstep(farFade * 0.25, farFade, dist);
-
-    float minDot = min(min(dot(n0, n1), dot(n1, n2)), dot(n2, n0));
-    float creaseGuard = smoothstep(0.32, 0.78, minDot);
-
     vec3 localPos = pLin;
-    if (fade > 0.001 && creaseGuard > 0.001) {
-        vec3 q0 = pLin - dot(pLin - p0, n0) * n0;
-        vec3 q1 = pLin - dot(pLin - p1, n1) * n1;
-        vec3 q2 = pLin - dot(pLin - p2, n2) * n2;
-        vec3 pPhong = b.x * q0 + b.y * q1 + b.z * q2;
-        localPos = mix(pLin, pPhong, 0.48 * creaseGuard * fade);
+    if (pInstRotPhase.z < 4.5) {
+        // Crack-free per-edge Phong smoothing in local model space before swimming/flying animation
+        vec3 approxWorld = pRot * (pLin * pInstPosScale.w) + pInstPosScale.xyz;
+        float dist = length(uCamPos - approxWorld);
+        float farFade = (pInstRotPhase.z < 0.5) ? 20.0
+                      : (pInstRotPhase.z < 1.5) ? 70.0
+                      : (pInstRotPhase.z < 2.5) ? 140.0
+                      : (pInstRotPhase.z < 3.5) ? 60.0 : 80.0;
+        float fade = 1.0 - smoothstep(farFade * 0.25, farFade, dist);
+
+        if (fade > 0.001) {
+            vec3 e01 = -dot(p1 - p0, n0) * n0 - dot(p0 - p1, n1) * n1;
+            vec3 e12 = -dot(p2 - p1, n1) * n1 - dot(p1 - p2, n2) * n2;
+            vec3 e20 = -dot(p0 - p2, n2) * n2 - dot(p2 - p0, n0) * n0;
+            float g01 = smoothstep(0.32, 0.78, dot(n0, n1));
+            float g12 = smoothstep(0.32, 0.78, dot(n1, n2));
+            float g20 = smoothstep(0.32, 0.78, dot(n2, n0));
+            vec3 phongDelta = b.x * b.y * g01 * e01
+                            + b.y * b.z * g12 * e12
+                            + b.z * b.x * g20 * e20;
+            localPos = pLin + phongDelta * (0.48 * fade);
+        }
     }
 
-    // Swimming / wing-flapping / lure / soaring animation evaluated on the tessellated surface
+    // Swimming / wing-flapping / lure / soaring / propeller / crab-gait animation
     if (pInstRotPhase.z < 0.5) {
         float phase = pInstRotPhase.y + uTime * 9.5;
+        float pecW = smoothstep(0.165, 0.36, abs(localPos.x));
+        float finBeat = phase * 0.85 + 1.1;
+        localPos.z += sin(finBeat) * 0.055 * pecW;
+        localPos.y += cos(finBeat) * 0.032 * pecW;
         float tailWeight = smoothstep(0.35, -0.75, localPos.z);
         float wave = sin(phase - localPos.z * 3.8) * 0.14 * tailWeight;
         float dWaveDz = -3.8 * cos(phase - localPos.z * 3.8) * 0.14 * tailWeight;
@@ -1902,7 +2170,7 @@ void main() {
         float lureW = smoothstep(0.45, 1.35, localPos.z) * smoothstep(0.15, 0.85, localPos.y);
         localPos.x += sin(uTime * 2.1 + pInstRotPhase.y) * 0.09 * lureW;
         localPos.y += cos(uTime * 1.7 + pInstRotPhase.y) * 0.07 * lureW;
-    } else {
+    } else if (pInstRotPhase.z < 4.5) {
         float cycle = fract(uTime * 0.14 + pInstRotPhase.y * 0.13);
         float flapEnv = smoothstep(0.0, 0.08, cycle) * (1.0 - smoothstep(0.28, 0.40, cycle));
         float beatPhase = uTime * 7.2 + pInstRotPhase.y * 3.1;
@@ -1928,6 +2196,29 @@ void main() {
         localPos.y += flapY + bodyBob + glideY;
         localPos.x *= (1.0 - 0.08 * abs(sin(beatPhase - w * 0.8)) * w * flapEnv);
         localN = safeNorm(vec3(localN.x - dFlapDx * localN.y, localN.y, localN.z));
+    } else if (pInstRotPhase.z < 5.5) {
+        if (localPos.z < -1.52 && length(localPos.xy) < 0.35) {
+            float ang = pInstRotPhase.y;
+            float cs = cos(ang), sn = sin(ang);
+            localPos.xy = vec2(cs * localPos.x - sn * localPos.y,
+                               sn * localPos.x + cs * localPos.y);
+            localN.xy   = vec2(cs * localN.x - sn * localN.y,
+                               sn * localN.x + cs * localN.y);
+        }
+    } else {
+        float walkAmp = clamp((pInstRotPhase.z - 6.0) / 0.45, 0.0, 1.0);
+        float isLeg = smoothstep(0.30, 0.24, localPos.z) * smoothstep(0.42, 0.58, abs(localPos.x));
+        if (walkAmp > 0.001 && isLeg > 0.001) {
+            float legPhase = pInstRotPhase.y + localPos.z * 21.0 + (localPos.x >= 0.0 ? 0.0 : 3.1415926);
+            localPos.y += max(0.0, sin(legPhase)) * 0.14 * isLeg * walkAmp;
+            localPos.x += cos(legPhase) * 0.095 * isLeg * walkAmp;
+            localPos.z += cos(legPhase) * 0.035 * isLeg * walkAmp;
+        }
+        float isClaw = smoothstep(0.28, 0.44, localPos.z);
+        if (isClaw > 0.001) {
+            float idleBob = sin(uTime * 2.5 + pInstPosScale.x * 1.3 + pInstPosScale.z * 0.9) * 0.022;
+            localPos.y += idleBob * isClaw;
+        }
     }
 
     vec3 worldPos  = pRot * (localPos * pInstPosScale.w) + pInstPosScale.xyz;

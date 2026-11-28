@@ -502,6 +502,10 @@ void DeepDiveRender::cleanup() {
     deleteFaunaLodBuffers(m_anglerLod1);
     deleteFaunaLodBuffers(m_seagullLod0);
     deleteFaunaLodBuffers(m_seagullLod1);
+    deleteFaunaLodBuffers(m_bathyscapheLod0);
+    deleteFaunaLodBuffers(m_bathyscapheLod1);
+    deleteFaunaLodBuffers(m_crabLod0);
+    deleteFaunaLodBuffers(m_crabLod1);
 
     if (m_waterVAO) { glDeleteVertexArrays(1, &m_waterVAO); m_waterVAO = 0; }
     if (m_waterVBO) { glDeleteBuffers(1, &m_waterVBO); m_waterVBO = 0; }
@@ -1212,6 +1216,7 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
     m_mantaLodState.assign(world.mantaAgents.size(), 0);
     m_anglerLodState.assign(world.anglerAgents.size(), 0);
     m_seagullLodState.assign(world.seagullAgents.size(), 0);
+    m_crabLodState.assign(world.crabAgents.size(), 0);
     m_whaleLodState = 0;
 
     auto setupEnvVAO = [&](GLuint vao, GLuint vbo, GLuint ebo,
@@ -1253,16 +1258,20 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
     }
 
     // Reserve +1 slot in fish & manta LOD0 buffers for the third-person player avatar
-    setupFaunaLodBuffers(m_fishLod0,    world.fishLod0Verts,    world.fishLod0Inds,    world.fishAgents.size() + 1);
-    setupFaunaLodBuffers(m_fishLod1,    world.fishLod1Verts,    world.fishLod1Inds,    world.fishAgents.size());
-    setupFaunaLodBuffers(m_mantaLod0,   world.mantaLod0Verts,   world.mantaLod0Inds,   world.mantaAgents.size() + 1);
-    setupFaunaLodBuffers(m_mantaLod1,   world.mantaLod1Verts,   world.mantaLod1Inds,   world.mantaAgents.size());
-    setupFaunaLodBuffers(m_whaleLod0,   world.whaleLod0Verts,   world.whaleLod0Inds,   1);
-    setupFaunaLodBuffers(m_whaleLod1,   world.whaleLod1Verts,   world.whaleLod1Inds,   1);
-    setupFaunaLodBuffers(m_anglerLod0,  world.anglerLod0Verts,  world.anglerLod0Inds,  world.anglerAgents.size());
-    setupFaunaLodBuffers(m_anglerLod1,  world.anglerLod1Verts,  world.anglerLod1Inds,  world.anglerAgents.size());
-    setupFaunaLodBuffers(m_seagullLod0, world.seagullLod0Verts, world.seagullLod0Inds, world.seagullAgents.size());
-    setupFaunaLodBuffers(m_seagullLod1, world.seagullLod1Verts, world.seagullLod1Inds, world.seagullAgents.size());
+    setupFaunaLodBuffers(m_fishLod0,        world.fishLod0Verts,        world.fishLod0Inds,        world.fishAgents.size() + 1);
+    setupFaunaLodBuffers(m_fishLod1,        world.fishLod1Verts,        world.fishLod1Inds,        world.fishAgents.size());
+    setupFaunaLodBuffers(m_mantaLod0,       world.mantaLod0Verts,       world.mantaLod0Inds,       world.mantaAgents.size() + 1);
+    setupFaunaLodBuffers(m_mantaLod1,       world.mantaLod1Verts,       world.mantaLod1Inds,       world.mantaAgents.size());
+    setupFaunaLodBuffers(m_whaleLod0,       world.whaleLod0Verts,       world.whaleLod0Inds,       1);
+    setupFaunaLodBuffers(m_whaleLod1,       world.whaleLod1Verts,       world.whaleLod1Inds,       1);
+    setupFaunaLodBuffers(m_anglerLod0,      world.anglerLod0Verts,      world.anglerLod0Inds,      world.anglerAgents.size());
+    setupFaunaLodBuffers(m_anglerLod1,      world.anglerLod1Verts,      world.anglerLod1Inds,      world.anglerAgents.size());
+    setupFaunaLodBuffers(m_seagullLod0,     world.seagullLod0Verts,     world.seagullLod0Inds,     world.seagullAgents.size());
+    setupFaunaLodBuffers(m_seagullLod1,     world.seagullLod1Verts,     world.seagullLod1Inds,     world.seagullAgents.size());
+    setupFaunaLodBuffers(m_bathyscapheLod0, world.bathyscapheLod0Verts, world.bathyscapheLod0Inds, 1);
+    setupFaunaLodBuffers(m_bathyscapheLod1, world.bathyscapheLod1Verts, world.bathyscapheLod1Inds, 1);
+    setupFaunaLodBuffers(m_crabLod0,        world.crabLod0Verts,        world.crabLod0Inds,        world.crabAgents.size());
+    setupFaunaLodBuffers(m_crabLod1,        world.crabLod1Verts,        world.crabLod1Inds,        world.crabAgents.size());
 
     m_visFishLod0.reserve(world.fishAgents.size() + 1);
     m_visFishLod1.reserve(world.fishAgents.size());
@@ -1274,6 +1283,9 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
     m_visAnglerLod1.reserve(world.anglerAgents.size());
     m_visSeagullLod0.reserve(world.seagullAgents.size());
     m_visSeagullLod1.reserve(world.seagullAgents.size());
+    m_visBathyscapheLod0.reserve(1);
+    m_visCrabLod0.reserve(world.crabAgents.size());
+    m_visCrabLod1.reserve(world.crabAgents.size());
 
     m_rayIndexCount    = static_cast<GLsizei>(world.godRayMeshInds.size());
     m_rayInstanceCount = static_cast<GLsizei>(world.godRayInstances.size());
@@ -1444,6 +1456,9 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
     m_visAnglerLod1.clear();
     m_visSeagullLod0.clear();
     m_visSeagullLod1.clear();
+    m_visBathyscapheLod0.clear();
+    m_visCrabLod0.clear();
+    m_visCrabLod1.clear();
 
     const bool camAboveWater = engine.isCameraAboveWater();
 
@@ -1457,6 +1472,8 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
     constexpr float ANGLER_MAX_DIST   = 310.0f;
     constexpr float SEAGULL_LOD0_DIST = 165.0f;
     const float     seagullMaxDist    = camAboveWater ? 950.0f : 450.0f;
+    constexpr float CRAB_LOD0_DIST    = 48.0f;
+    const float     crabMaxDist       = camAboveWater ? 150.0f : 115.0f;
 
     for (size_t i = 0; i < world.fishAgents.size(); ++i) {
         const auto& f = world.fishAgents[i];
@@ -1515,6 +1532,18 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         else         m_visSeagullLod1.push_back(packFaunaInstance(g));
     }
 
+    for (size_t i = 0; i < world.crabAgents.size(); ++i) {
+        const auto& c = world.crabAgents[i];
+        const float dist = (c.pos - camPos).length();
+        if (dist > crabMaxDist) continue;
+        if (!frustum.intersectsSphere(c.pos, c.boundingRadius * 2.2f)) continue;
+
+        uint8_t& st = m_crabLodState[i];
+        st = updateBinaryLod(st, dist, CRAB_LOD0_DIST, 4.0f);
+        if (st == 0) m_visCrabLod0.push_back(packFaunaInstance(c));
+        else         m_visCrabLod1.push_back(packFaunaInstance(c));
+    }
+
     // Append third-person player avatar at full LOD0 (rendered in both shadow and main passes)
     if (engine.hasPlayerAvatar()) {
         const FaunaAgent& av = engine.playerAvatar();
@@ -1523,6 +1552,8 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
                 m_visFishLod0.push_back(packFaunaInstance(av));
             } else if (engine.cameraMode() == CameraMode::ThirdPersonManta) {
                 m_visMantaLod0.push_back(packFaunaInstance(av));
+            } else if (engine.cameraMode() == CameraMode::ThirdPersonBathyscaphe) {
+                m_visBathyscapheLod0.push_back(packFaunaInstance(av));
             }
         }
     }
@@ -1534,16 +1565,20 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         glBufferSubData(GL_ARRAY_BUFFER, 0, count * sizeof(FaunaGpuInstance), list.data());
     };
 
-    upload(m_fishLod0,    m_visFishLod0);
-    upload(m_fishLod1,    m_visFishLod1);
-    upload(m_mantaLod0,   m_visMantaLod0);
-    upload(m_mantaLod1,   m_visMantaLod1);
-    upload(m_whaleLod0,   m_visWhaleLod0);
-    upload(m_whaleLod1,   m_visWhaleLod1);
-    upload(m_anglerLod0,  m_visAnglerLod0);
-    upload(m_anglerLod1,  m_visAnglerLod1);
-    upload(m_seagullLod0, m_visSeagullLod0);
-    upload(m_seagullLod1, m_visSeagullLod1);
+    upload(m_fishLod0,        m_visFishLod0);
+    upload(m_fishLod1,        m_visFishLod1);
+    upload(m_mantaLod0,       m_visMantaLod0);
+    upload(m_mantaLod1,       m_visMantaLod1);
+    upload(m_whaleLod0,       m_visWhaleLod0);
+    upload(m_whaleLod1,       m_visWhaleLod1);
+    upload(m_anglerLod0,      m_visAnglerLod0);
+    upload(m_anglerLod1,      m_visAnglerLod1);
+    upload(m_seagullLod0,     m_visSeagullLod0);
+    upload(m_seagullLod1,     m_visSeagullLod1);
+    upload(m_bathyscapheLod0, m_visBathyscapheLod0);
+    upload(m_bathyscapheLod1, m_visBathyscapheLod0);
+    upload(m_crabLod0,        m_visCrabLod0);
+    upload(m_crabLod1,        m_visCrabLod1);
 
     m_stats.visibleFishLod0  = static_cast<int>(m_visFishLod0.size());
     m_stats.visibleFishLod1  = static_cast<int>(m_visFishLod1.size());
@@ -1551,6 +1586,7 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
     m_stats.visibleMantaLod1 = static_cast<int>(m_visMantaLod1.size());
     m_stats.visibleAnglers   = static_cast<int>(m_visAnglerLod0.size() + m_visAnglerLod1.size());
     m_stats.visibleSeagulls  = static_cast<int>(m_visSeagullLod0.size() + m_visSeagullLod1.size());
+    m_stats.visibleCrabs     = static_cast<int>(m_visCrabLod0.size() + m_visCrabLod1.size());
 }
 
 // ============================================================================
@@ -1562,16 +1598,19 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     physH = std::max(64, physH);
     resizePostProcessBuffers(physW, physH);
 
-    const WorldData& world     = engine.world();
-    const BiomeVisuals visuals = engine.biomeVisuals();
-    const QVector3D camPos     = engine.cameraPosition();
-    const QVector3D camForward = engine.cameraForward();
-    const FaunaAgent& whale    = engine.whale();
-    const float simTime        = engine.simulationTime();
-    const int lureCount        = engine.lureCount();
-    const auto& lurePositions  = engine.lurePositions();
-    const bool camAboveWater   = engine.isCameraAboveWater();
-    const int camAboveInt      = camAboveWater ? 1 : 0;
+    const WorldData& world       = engine.world();
+    const BiomeVisuals visuals   = engine.biomeVisuals();
+    const QVector3D camPos       = engine.cameraPosition();
+    const QVector3D camForward   = engine.cameraForward();
+    const FaunaAgent& whale      = engine.whale();
+    const float simTime          = engine.simulationTime();
+    const int lureCount          = engine.lureCount();
+    const auto& lurePositions    = engine.lurePositions();
+    const QVector3D headlightPos = engine.headlightPosition();
+    const QVector3D headlightDir = engine.headlightDirection();
+    const QVector3D headlightCol = engine.headlightColor();
+    const bool camAboveWater     = engine.isCameraAboveWater();
+    const int camAboveInt        = camAboveWater ? 1 : 0;
 
     const bool useTess = (m_tessSupported && m_tessEnabled && m_gl4 != nullptr);
     const float maxTessF = static_cast<float>(std::max(1, m_maxTessLevel));
@@ -1684,16 +1723,18 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         m_shadowFaunaShader.setUniformValue("uLightSpaceMatrix", lightSpaceMatrix);
         m_shadowFaunaShader.setUniformValue("uTime", simTime);
 
-        drawFaunaBatch(m_fishLod0,    m_visFishLod0.size(),    GL_TRIANGLES, false);
-        drawFaunaBatch(m_fishLod1,    m_visFishLod1.size(),    GL_TRIANGLES, false);
-        drawFaunaBatch(m_mantaLod0,   m_visMantaLod0.size(),   GL_TRIANGLES, false);
-        drawFaunaBatch(m_mantaLod1,   m_visMantaLod1.size(),   GL_TRIANGLES, false);
-        drawFaunaBatch(m_whaleLod0,   m_visWhaleLod0.size(),   GL_TRIANGLES, false);
-        drawFaunaBatch(m_whaleLod1,   m_visWhaleLod1.size(),   GL_TRIANGLES, false);
-        drawFaunaBatch(m_anglerLod0,  m_visAnglerLod0.size(),  GL_TRIANGLES, false);
-        drawFaunaBatch(m_anglerLod1,  m_visAnglerLod1.size(),  GL_TRIANGLES, false);
-        drawFaunaBatch(m_seagullLod0, m_visSeagullLod0.size(), GL_TRIANGLES, false);
-        drawFaunaBatch(m_seagullLod1, m_visSeagullLod1.size(), GL_TRIANGLES, false);
+        drawFaunaBatch(m_fishLod0,        m_visFishLod0.size(),        GL_TRIANGLES, false);
+        drawFaunaBatch(m_fishLod1,        m_visFishLod1.size(),        GL_TRIANGLES, false);
+        drawFaunaBatch(m_mantaLod0,       m_visMantaLod0.size(),       GL_TRIANGLES, false);
+        drawFaunaBatch(m_mantaLod1,       m_visMantaLod1.size(),       GL_TRIANGLES, false);
+        drawFaunaBatch(m_whaleLod0,       m_visWhaleLod0.size(),       GL_TRIANGLES, false);
+        drawFaunaBatch(m_whaleLod1,       m_visWhaleLod1.size(),       GL_TRIANGLES, false);
+        drawFaunaBatch(m_anglerLod0,      m_visAnglerLod0.size(),      GL_TRIANGLES, false);
+        drawFaunaBatch(m_anglerLod1,      m_visAnglerLod1.size(),      GL_TRIANGLES, false);
+        drawFaunaBatch(m_seagullLod0,     m_visSeagullLod0.size(),     GL_TRIANGLES, false);
+        drawFaunaBatch(m_seagullLod1,     m_visSeagullLod1.size(),     GL_TRIANGLES, false);
+        drawFaunaBatch(m_bathyscapheLod1, m_visBathyscapheLod0.size(), GL_TRIANGLES, false);
+        drawFaunaBatch(m_crabLod0,        m_visCrabLod0.size(),        GL_TRIANGLES, false);
     }
 
     // ========================================================================
@@ -1773,6 +1814,9 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         if (lureCount > 0) {
             prog.setUniformValueArray("uLurePos", lurePositions.data(), lureCount);
         }
+        prog.setUniformValue("uHeadlightPos", headlightPos);
+        prog.setUniformValue("uHeadlightDir", headlightDir);
+        prog.setUniformValue("uHeadlightColor", headlightCol);
     };
 
     glDepthFunc(GL_LESS);
@@ -1837,7 +1881,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         }
     }
 
-    // 1.2. Static unique props (shipwrecks & abyssal sea pens) — m_envShader is already bound
+    // 1.2. Static unique props (shipwrecks with treasure chests & abyssal sea pens) — m_envShader is already bound
     glBindVertexArray(m_propVAO);
     for (const auto& [idx, d] : visibleChunks) {
         const auto& chunk = world.chunks[idx];
@@ -1870,7 +1914,8 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     m_instPropShader.setUniformValue("uKelpTint", visuals.kelpTint);
     drawInstPropBatches(false, true, useTess);
 
-    // 1.4. Marine & aerial fauna (LOD0 smoothly tessellated when enabled; LOD1 stays GL_TRIANGLES)
+    // 1.4. Marine & aerial fauna, bathyscaphe & shoreline crabs
+    // Organic LOD0 fauna smoothly tessellated when enabled; hard-surface bathyscaphe & articulated crabs stay GL_TRIANGLES
     if (useTess) {
         bindCommonEnvUniforms(m_faunaTessShader);
         m_faunaTessShader.setUniformValue("uMaxTessLevel", maxTessF);
@@ -1881,23 +1926,29 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         drawFaunaBatch(m_seagullLod0, m_visSeagullLod0.size(), GL_PATCHES, true);
 
         bindCommonEnvUniforms(m_faunaShader);
-        drawFaunaBatch(m_fishLod1,    m_visFishLod1.size(),    GL_TRIANGLES, true);
-        drawFaunaBatch(m_mantaLod1,   m_visMantaLod1.size(),   GL_TRIANGLES, true);
-        drawFaunaBatch(m_whaleLod1,   m_visWhaleLod1.size(),   GL_TRIANGLES, true);
-        drawFaunaBatch(m_anglerLod1,  m_visAnglerLod1.size(),  GL_TRIANGLES, true);
-        drawFaunaBatch(m_seagullLod1, m_visSeagullLod1.size(), GL_TRIANGLES, true);
+        drawFaunaBatch(m_fishLod1,        m_visFishLod1.size(),        GL_TRIANGLES, true);
+        drawFaunaBatch(m_mantaLod1,       m_visMantaLod1.size(),       GL_TRIANGLES, true);
+        drawFaunaBatch(m_whaleLod1,       m_visWhaleLod1.size(),       GL_TRIANGLES, true);
+        drawFaunaBatch(m_anglerLod1,      m_visAnglerLod1.size(),      GL_TRIANGLES, true);
+        drawFaunaBatch(m_seagullLod1,     m_visSeagullLod1.size(),     GL_TRIANGLES, true);
+        drawFaunaBatch(m_bathyscapheLod0, m_visBathyscapheLod0.size(), GL_TRIANGLES, true);
+        drawFaunaBatch(m_crabLod0,        m_visCrabLod0.size(),        GL_TRIANGLES, true);
+        drawFaunaBatch(m_crabLod1,        m_visCrabLod1.size(),        GL_TRIANGLES, true);
     } else {
         bindCommonEnvUniforms(m_faunaShader);
-        drawFaunaBatch(m_fishLod0,    m_visFishLod0.size(),    GL_TRIANGLES, true);
-        drawFaunaBatch(m_fishLod1,    m_visFishLod1.size(),    GL_TRIANGLES, true);
-        drawFaunaBatch(m_mantaLod0,   m_visMantaLod0.size(),   GL_TRIANGLES, true);
-        drawFaunaBatch(m_mantaLod1,   m_visMantaLod1.size(),   GL_TRIANGLES, true);
-        drawFaunaBatch(m_whaleLod0,   m_visWhaleLod0.size(),   GL_TRIANGLES, true);
-        drawFaunaBatch(m_whaleLod1,   m_visWhaleLod1.size(),   GL_TRIANGLES, true);
-        drawFaunaBatch(m_anglerLod0,  m_visAnglerLod0.size(),  GL_TRIANGLES, true);
-        drawFaunaBatch(m_anglerLod1,  m_visAnglerLod1.size(),  GL_TRIANGLES, true);
-        drawFaunaBatch(m_seagullLod0, m_visSeagullLod0.size(), GL_TRIANGLES, true);
-        drawFaunaBatch(m_seagullLod1, m_visSeagullLod1.size(), GL_TRIANGLES, true);
+        drawFaunaBatch(m_fishLod0,        m_visFishLod0.size(),        GL_TRIANGLES, true);
+        drawFaunaBatch(m_fishLod1,        m_visFishLod1.size(),        GL_TRIANGLES, true);
+        drawFaunaBatch(m_mantaLod0,       m_visMantaLod0.size(),       GL_TRIANGLES, true);
+        drawFaunaBatch(m_mantaLod1,       m_visMantaLod1.size(),       GL_TRIANGLES, true);
+        drawFaunaBatch(m_whaleLod0,       m_visWhaleLod0.size(),       GL_TRIANGLES, true);
+        drawFaunaBatch(m_whaleLod1,       m_visWhaleLod1.size(),       GL_TRIANGLES, true);
+        drawFaunaBatch(m_anglerLod0,      m_visAnglerLod0.size(),      GL_TRIANGLES, true);
+        drawFaunaBatch(m_anglerLod1,      m_visAnglerLod1.size(),      GL_TRIANGLES, true);
+        drawFaunaBatch(m_seagullLod0,     m_visSeagullLod0.size(),     GL_TRIANGLES, true);
+        drawFaunaBatch(m_seagullLod1,     m_visSeagullLod1.size(),     GL_TRIANGLES, true);
+        drawFaunaBatch(m_bathyscapheLod0, m_visBathyscapheLod0.size(), GL_TRIANGLES, true);
+        drawFaunaBatch(m_crabLod0,        m_visCrabLod0.size(),        GL_TRIANGLES, true);
+        drawFaunaBatch(m_crabLod1,        m_visCrabLod1.size(),        GL_TRIANGLES, true);
     }
 
     // Resolve scene depth for shoreline foam, shoal transparency, and water contact ripples

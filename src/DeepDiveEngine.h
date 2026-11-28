@@ -10,7 +10,8 @@
 enum class CameraMode {
     FirstPerson = 0,
     ThirdPersonFish = 1,
-    ThirdPersonManta = 2
+    ThirdPersonManta = 2,
+    ThirdPersonBathyscaphe = 3
 };
 
 struct EngineInput {
@@ -61,6 +62,7 @@ public:
     // World & gameplay actions
     void cycleBiome();
     void cycleCameraMode();
+    void toggleHeadlight();
     void summonWhaleNearPlayer();
 
     // Read-only state for renderer, HUD, and audio
@@ -85,10 +87,19 @@ public:
     float waterHeightAtCamera() const { return m_camWaterHeight; }
     float surfaceAltitude() const;
 
+    // Camera mode, avatar & bathyscaphe headlight state
     CameraMode cameraMode() const { return m_cameraMode; }
     const char* cameraModeName() const;
     bool hasPlayerAvatar() const { return m_cameraMode != CameraMode::FirstPerson; }
     const FaunaAgent& playerAvatar() const { return m_playerAvatar; }
+
+    bool isHeadlightEnabled() const { return m_headlightEnabled; }
+    bool isHeadlightActive() const {
+        return m_cameraMode == CameraMode::ThirdPersonBathyscaphe && m_headlightEnabled;
+    }
+    QVector3D headlightPosition() const { return m_headlightPos; }
+    QVector3D headlightDirection() const { return m_headlightDir; }
+    QVector3D headlightColor() const;
 
     QVector3D playerPosition() const { return m_playerPos; }
     QVector3D cameraPosition() const { return m_camPos; }
@@ -107,6 +118,20 @@ private:
     enum class WhaleState {
         Cruising,
         AvoidingTurn
+    };
+
+    enum class CrabBehavior : uint8_t {
+        Idle = 0,
+        Scuttle = 1,
+        Flee = 2
+    };
+
+    struct CrabRuntimeState {
+        CrabBehavior behavior = CrabBehavior::Idle;
+        float stateTimer = 1.0f;
+        float sideSign = 1.0f;   // +1 / -1 lateral scuttle direction
+        float walkBlend = 0.0f;  // [0..1] leg cycle amplitude encoded into FaunaAgent::type
+        float currentSpeed = 0.0f;
     };
 
     struct WhaleColliderSphere {
@@ -132,7 +157,9 @@ private:
     float playerCollisionRadius() const;
     float playerFloorMargin() const;
     float playerSurfaceMargin() const;
-    void updatePlayerAvatarAndCamera(float realDt, float simDt, const QVector3D& wishDir, bool moving);
+    float defaultCameraArmDist() const;
+    void updatePlayerAvatarAndCamera(float realDt, float simDt,
+                                     const QVector3D& wishDir, bool moving, bool sprint);
     bool isCameraPointClear(const QVector3D& pt, float radius, bool allowAboveWater) const;
 
     void spawnWhalePass(bool nearPlayer);
@@ -146,6 +173,7 @@ private:
     void updateFaunaAgents(float dt);
     void updateAnglerAgents(float dt);
     void updateSeagullAgents(float dt);
+    void updateCrabAgents(float dt);
     void resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed);
     void refreshLureLights();
     QVector3D computeAnglerLureWorldPos(const FaunaAgent& a) const;
@@ -171,6 +199,7 @@ private:
     float m_airborneTime = 0.0f;
     float m_airTrailTimer = 0.0f;
     float m_breachCooldown = 0.0f;
+    float m_surfaceWakeTimer = 0.0f;
     float m_bulletTimeRealElapsed = 0.0f;
     float m_timeScale = 1.0f;
     float m_bulletTimeFactor = 0.0f;
@@ -181,7 +210,7 @@ private:
     std::array<QVector3D, MAX_LURE_LIGHTS> m_lurePositions{};
     int m_lureCount = 0;
 
-    // 3D airborne spray / mist ring buffer (breach fountains, splashdown crowns, whale blow spout)
+    // 3D airborne spray / mist ring buffer (breach fountains, splashdown crowns, whale blow spout, sub wake)
     std::array<AirSprayParticle, MAX_SPRAY_PARTICLES> m_sprayPool{};
     int m_sprayCursor = 0;
     std::vector<SprayGpuVertex> m_sprayGpuVerts;
@@ -211,15 +240,22 @@ private:
     float m_whaleSurfaceTimer = 0.0f;
     float m_whaleSurfaceBlend = 0.0f;
 
-    // Player body, third-person avatar, and camera rig
+    // Player body, third-person avatar, bathyscaphe headlight & camera rig
     CameraMode m_cameraMode = CameraMode::FirstPerson;
     FaunaAgent m_playerAvatar{};
+    bool m_headlightEnabled = true;
+    QVector3D m_headlightPos{0.0f, -6.0f, 20.0f};
+    QVector3D m_headlightDir{0.0f, 0.0f, -1.0f};
+
     QVector3D m_playerPos{0.0f, -6.0f, 20.0f};
     QVector3D m_playerVel{0.0f, 0.0f, 0.0f};
     QVector3D m_camPos{0.0f, -6.0f, 20.0f};
     float m_camArmDist = 0.0f;
     float m_yaw = 0.0f;
     float m_pitch = 0.06f;
+
+    // Shoreline crab runtime AI states (1:1 with m_world.crabAgents)
+    std::vector<CrabRuntimeState> m_crabStates;
 
     // Reusable scratch buffer for fish spatial hash (zero per-frame allocations)
     std::vector<int> m_fishHashNext;

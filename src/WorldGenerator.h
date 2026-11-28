@@ -6,23 +6,43 @@
 #include <QVector3D>
 #include <QVector4D>
 
+// Идентификаторы материалов окружения (EnvVertex::param.x)
+inline constexpr float ENV_MAT_ROCK_SAND    = 0.0f;
+inline constexpr float ENV_MAT_SHIPWOOD     = 1.0f;
+inline constexpr float ENV_MAT_FLORA_REEF   = 2.0f;
+inline constexpr float ENV_MAT_KELP         = 3.0f;
+inline constexpr float ENV_MAT_ABYSSAL_GLOW = 4.0f;
+inline constexpr float ENV_MAT_KELP_VESICLE = 5.0f;
+inline constexpr float ENV_MAT_CLIFF_GRASS  = 6.0f;
+inline constexpr float ENV_MAT_GOLD         = 7.0f;
+inline constexpr float ENV_MAT_IRON         = 8.0f;
+
+// Идентификаторы типов агентов фауны и управляемых аппаратов (FaunaGpuInstance::rotPhase.z)
+inline constexpr float FAUNA_TYPE_FISH        = 0.0f;
+inline constexpr float FAUNA_TYPE_MANTA       = 1.0f;
+inline constexpr float FAUNA_TYPE_WHALE       = 2.0f;
+inline constexpr float FAUNA_TYPE_ANGLER      = 3.0f;
+inline constexpr float FAUNA_TYPE_SEAGULL     = 4.0f;
+inline constexpr float FAUNA_TYPE_BATHYSCAPHE = 5.0f;
+inline constexpr float FAUNA_TYPE_CRAB        = 6.0f; // Дробная часть [0..0.45] кодирует амплитуду шага ног
+
 struct EnvVertex {
     QVector3D pos;
     QVector3D normal;
     QVector3D color;
-    QVector2D param; // x: 0=rock/sand, 1=shipwood, 2=coral/grass/sponge, 3=kelp, 4=abyssalGlow, 5=kelpVesicle, 6=cliffGrass; y: sway/heightFactor
+    QVector2D param; // x: 0=rock/sand, 1=shipwood, 2=coral/grass/sponge, 3=kelp, 4=abyssalGlow, 5=kelpVesicle, 6=cliffGrass, 7=gold, 8=iron; y: sway/heightFactor
 };
 
 struct FaunaVertex {
     QVector3D pos;
     QVector3D normal;
-    QVector3D color; // > 1.3 по компоненте используется как биолюминесценция (фонарик удильщика)
+    QVector3D color; // > 1.3 по компоненте используется как эмиссия (фонарик удильщика, фары батискафа)
 };
 
 // Компактная структура инстанса фауны для GPU
 struct FaunaGpuInstance {
     QVector4D posScale;  // xyz: worldPos, w: scale
-    QVector4D rotPhase;  // x: yaw, y: phase, z: type (0=fish, 1=manta, 2=whale, 3=angler, 4=seagull), w: bank
+    QVector4D rotPhase;  // x: yaw, y: phase, z: type (0=fish, 1=manta, 2=whale, 3=angler, 4=seagull, 5=bathyscaphe, 6=crab), w: bank
     QVector4D pitchTint; // x: pitch, yzw: color tint
 };
 
@@ -71,7 +91,7 @@ struct FaunaAgent {
     float yaw = 0.0f;
     float pitch = 0.0f;
     float bank = 0.0f;
-    float type = 0.0f; // 0 = fish, 1 = manta, 2 = whale, 3 = anglerfish, 4 = seagull
+    float type = 0.0f; // 0=fish, 1=manta, 2=whale, 3=anglerfish, 4=seagull, 5=bathyscaphe, 6=crab
 };
 
 struct GodRayInstance {
@@ -123,7 +143,7 @@ struct WorldChunk {
     uint32_t terrainBaseVertex = 0;
     std::array<MeshRange, 4> terrainLodRanges{};
 
-    // Статическая уникальная геометрия чанка (абиссальные светящиеся перья и затонувшие корабли)
+    // Статическая уникальная геометрия чанка (абиссальные светящиеся перья и затонувшие корабли с сундуками)
     MeshRange detailRange;
     MeshRange shipwreckRange;
 
@@ -169,7 +189,7 @@ struct WorldData {
     std::vector<uint32_t> terrainIndices;
     std::array<MeshRange, TERRAIN_LOD_COUNT> terrainLodRanges{};
 
-    // Статические уникальные пропы (корабли, абиссальные перья)
+    // Статические уникальные пропы (корабли с сундуками, абиссальные перья)
     std::vector<EnvVertex> propVertices;
     std::vector<uint32_t> propIndices;
 
@@ -208,6 +228,17 @@ struct WorldData {
     std::vector<uint32_t>    seagullLod1Inds;
     std::vector<FaunaAgent>  seagullAgents;
 
+    std::vector<FaunaVertex> bathyscapheLod0Verts;
+    std::vector<uint32_t>    bathyscapheLod0Inds;
+    std::vector<FaunaVertex> bathyscapheLod1Verts;
+    std::vector<uint32_t>    bathyscapheLod1Inds;
+
+    std::vector<FaunaVertex> crabLod0Verts;
+    std::vector<uint32_t>    crabLod0Inds;
+    std::vector<FaunaVertex> crabLod1Verts;
+    std::vector<uint32_t>    crabLod1Inds;
+    std::vector<FaunaAgent>  crabAgents;
+
     std::vector<QVector3D>      godRayMeshVerts;
     std::vector<uint32_t>       godRayMeshInds;
     std::vector<GodRayInstance> godRayInstances;
@@ -229,7 +260,10 @@ private:
     static void generateWhaleMeshes(WorldData& data);
     static void generateAnglerMeshes(WorldData& data);
     static void generateSeagullMeshes(WorldData& data);
+    static void generateBathyscapheMeshes(WorldData& data);
+    static void generateCrabMeshes(WorldData& data);
     static void generateFaunaAgents(WorldData& data, uint32_t seed);
+    static void generateCrabAgents(WorldData& data, uint32_t seed);
     static void generateGodRaysAndParticles(WorldData& data, uint32_t seed);
 
     static float samplePlateauIslandMask(float wx, float wz, uint32_t seed);

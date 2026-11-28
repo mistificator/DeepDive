@@ -180,6 +180,7 @@ add_executable(DeepDive WIN32 MACOSX_BUNDLE
     src/WorldGeneratorFlora.cpp
     src/WorldGeneratorFauna.cpp
     src/WorldGeneratorEnvironment.cpp
+    src/WorldGeneratorStructures.cpp
     src/UnderwaterAudio.h
     src/UnderwaterAudio.cpp
     src/DeepDiveWidget.h
