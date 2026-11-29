@@ -755,6 +755,10 @@ void DeepDiveWidget::paintGL() {
                                    m_engine->audioBiomeIndex(),
                                    m_engine->isCameraAboveWater(),
                                    m_engine->timeScale());
+        m_audioEngine->setDiverBreathing(
+            m_engine->isDiverCameraMode() && !m_engine->isCameraAboveWater(),
+            m_engine->diverAnimator().isExhaling(),
+            m_engine->diverAnimator().breathPhase());
 
         if (events.breachedSurface) {
             m_audioEngine->triggerSplash(true, events.splashIntensity);

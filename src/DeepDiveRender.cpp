@@ -392,12 +392,19 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
                           reinterpret_cast<void*>(offsetof(GodRayInstance, rayParams)));
     glVertexAttribDivisor(3, 1);
 
+    const size_t totalParticleCap = world.particles.size()
+                                    + static_cast<size_t>(DeepDiveEngine::MAX_DIVER_BUBBLES);
     glBindVertexArray(m_particleVAO);
     glBindBuffer(GL_ARRAY_BUFFER, m_particleVBO);
     glBufferData(GL_ARRAY_BUFFER,
-                 world.particles.size() * sizeof(Particle),
-                 world.particles.empty() ? nullptr : world.particles.data(),
+                 std::max<size_t>(1, totalParticleCap) * sizeof(Particle),
+                 nullptr,
                  GL_DYNAMIC_DRAW);
+    if (!world.particles.empty()) {
+        glBufferSubData(GL_ARRAY_BUFFER, 0,
+                        world.particles.size() * sizeof(Particle),
+                        world.particles.data());
+    }
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Particle),
                           reinterpret_cast<void*>(offsetof(Particle, pos)));
@@ -1127,11 +1134,25 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             glEnable(GL_DEPTH_TEST);
         }
 
-        if (!world.particles.empty() && m_particleVBO != 0) {
+        const auto& diverBubbles = engine.diverBubbleParticles();
+        const size_t ambCount = world.particles.size();
+        const size_t divCount = std::min(diverBubbles.size(),
+                                         static_cast<size_t>(DeepDiveEngine::MAX_DIVER_BUBBLES));
+        const size_t totalParticles = ambCount + divCount;
+
+        if (totalParticles > 0 && m_particleVBO != 0) {
             glBindBuffer(GL_ARRAY_BUFFER, m_particleVBO);
-            glBufferSubData(GL_ARRAY_BUFFER, 0,
-                            world.particles.size() * sizeof(Particle),
-                            world.particles.data());
+            if (ambCount > 0) {
+                glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                ambCount * sizeof(Particle),
+                                world.particles.data());
+            }
+            if (divCount > 0) {
+                glBufferSubData(GL_ARRAY_BUFFER,
+                                static_cast<GLintptr>(ambCount * sizeof(Particle)),
+                                divCount * sizeof(Particle),
+                                diverBubbles.data());
+            }
 
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             m_particleShader.bind();
@@ -1140,7 +1161,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             m_particleShader.setUniformValue("uViewportHeight", static_cast<float>(physH));
             m_particleShader.setUniformValue("uWaterY", ProcMath::WATER_SURFACE_Y);
             glBindVertexArray(m_particleVAO);
-            glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(world.particles.size()));
+            glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(totalParticles));
         }
 
         glDepthMask(GL_TRUE);

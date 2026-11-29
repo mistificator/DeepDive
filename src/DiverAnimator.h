@@ -30,8 +30,13 @@ public:
 
     void reset(const DiverSkeleton& skeleton);
     void update(float dt, const DiverSkeleton& skeleton, const DiverAnimInput& input);
+    void translateWorld(const QVector3D& delta);
 
     const std::array<QMatrix4x4, DIVER_MAX_BONES>& skinMatrices() const { return m_skinMatrices; }
+    QVector3D boneWorldPos(DiverBone bone) const {
+        return m_globalMat[static_cast<int>(bone)].column(3).toVector3D();
+    }
+    bool      isInitialized() const { return m_initialized; }
     QVector3D regulatorWorldPos() const { return m_regulatorWorldPos; }
     QVector3D headForwardWorld() const { return m_headForwardWorld; }
     float     swimBlend() const { return m_swimBlend; }

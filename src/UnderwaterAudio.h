@@ -14,6 +14,7 @@ public:
 
     void setParameters(float depthFactor, float swimSpeed, int biomeIndex,
                        bool aboveWater = false, float timeScale = 1.0f);
+    void setDiverBreathing(bool active, bool exhaling, float breathPhase);
     void setMasterVolume(float volume);
     void setMuted(bool muted);
     void triggerWhaleCall();
@@ -100,6 +101,9 @@ private:
     std::atomic<int>   m_biomeIndex{0};
     std::atomic<float> m_aboveWater{0.0f};
     std::atomic<float> m_timeScale{1.0f};
+    std::atomic<float> m_diverActive{0.0f};
+    std::atomic<int>   m_diverExhaling{0};
+    std::atomic<float> m_diverBreathPhase{0.0f};
     std::atomic<float> m_masterVolume{0.75f};
     std::atomic<bool>  m_muted{false};
     std::atomic<bool>  m_manualWhaleReq{false};
@@ -107,22 +111,30 @@ private:
     std::atomic<int>   m_splashReqType{0}; // 0=none, 1=breach exit, 2=splashdown enter
 
     // Сглаженные DSP-состояния
-    float m_smoothDepth     = 0.5f;
-    float m_smoothSpeed     = 0.0f;
-    float m_smoothVol       = 0.75f;
-    float m_smoothAir       = 0.0f;
-    float m_smoothTimeScale = 1.0f;
-    bool  m_wasAboveWater   = false;
-    double m_dspTime        = 0.0;
-    double m_surfWavePhase  = 0.0;
+    float m_smoothDepth       = 0.5f;
+    float m_smoothSpeed       = 0.0f;
+    float m_smoothVol         = 0.75f;
+    float m_smoothAir         = 0.0f;
+    float m_smoothTimeScale   = 1.0f;
+    float m_smoothDiverActive = 0.0f;
+    float m_smoothInhaleEnv   = 0.0f;
+    float m_smoothExhaleEnv   = 0.0f;
+    bool  m_prevDiverExhale   = false;
+    bool  m_wasAboveWater     = false;
+    double m_dspTime          = 0.0;
+    double m_surfWavePhase    = 0.0;
 
-    // Фильтры подводного гула и обтекания воды
+    // Фильтры подводного гула, обтекания воды и дыхания акваланга
     float m_brownL = 0.0f;
     float m_brownR = 0.0f;
     BiquadSVF m_rumbleFilterL;
     BiquadSVF m_rumbleFilterR;
     BiquadSVF m_whooshFilterL;
     BiquadSVF m_whooshFilterR;
+    BiquadSVF m_scubaInhaleFilterL;
+    BiquadSVF m_scubaInhaleFilterR;
+    BiquadSVF m_scubaExhaleFilterL;
+    BiquadSVF m_scubaExhaleFilterR;
 
     // Фильтры надводного прибоя и морского ветра
     BiquadSVF m_surfBodyFilterL;
@@ -133,7 +145,7 @@ private:
     BiquadSVF m_windFilterR;
 
     // Пулы голосов: пузырьки, кит, чайки и всплески
-    std::array<BubbleVoice, 12> m_bubbles;
+    std::array<BubbleVoice, 20> m_bubbles;
     WhaleVoice m_whale;
     float m_nextWhaleTimer = 4.5f;
 
@@ -162,6 +174,7 @@ public:
 
     void updateState(float camY, float swimSpeed, int biomeIndex,
                      bool aboveWater = false, float timeScale = 1.0f);
+    void setDiverBreathing(bool active, bool exhaling, float breathPhase);
     void toggleMute();
     void adjustVolume(float delta);
     void triggerWhaleCall();

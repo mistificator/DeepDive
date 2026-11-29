@@ -94,6 +94,18 @@ void DiverAnimator::reset(const DiverSkeleton& skeleton) {
     }
 }
 
+void DiverAnimator::translateWorld(const QVector3D& delta) {
+    if (!m_initialized || delta.lengthSquared() < 1e-10f) {
+        return;
+    }
+    const QVector4D d4(delta, 0.0f);
+    for (int i = 0; i < DIVER_BONE_COUNT; ++i) {
+        m_globalMat[i].setColumn(3, m_globalMat[i].column(3) + d4);
+        m_skinMatrices[i].setColumn(3, m_skinMatrices[i].column(3) + d4);
+    }
+    m_regulatorWorldPos += delta;
+}
+
 void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverAnimInput& input) {
     if (!m_initialized) {
         reset(skeleton);
@@ -173,17 +185,14 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
         r = QQuaternion();
     }
 
-    // Two-phase reverse push-off stroke waveform (u in [0..1]):
-    //  [0.00..0.44]: Crisp forward double-arm push (extend 0 -> 1, palms flat forward)
-    //  [0.44..0.56]: Brief extended glide & feathering (extend ≈ 1, palms turn edge-on)
-    //  [0.56..1.00]: Smooth slicing recovery back to chest (extend 1 -> 0)
+    // Two-phase reverse push-off stroke waveform (u in [0..1])
     const float revU = m_revStrokePhase / kTwoPi;
     float revExtend = 0.0f;
     float revPushPower = 0.0f;
     if (revU < 0.44f) {
         const float t = revU / 0.44f;
         revExtend    = t * t * (3.0f - 2.0f * t);
-        revPushPower = std::sin(t * kPi); // Peaks mid-push
+        revPushPower = std::sin(t * kPi);
     } else if (revU < 0.56f) {
         revExtend    = 1.0f;
         revPushPower = 0.0f;
@@ -194,10 +203,8 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
     }
 
     // 3. Torso, pelvis & traveling spine S-wave
-    // Bind pose: upright (+Y head, +Z face/chest).
-    // +X pitches forward toward horizontal; negative X reclines the diver clearly BACKWARD!
     const float baseTrim  = lerpf(0.64f, lerpf(1.40f, 1.50f, m_sprintBlend), m_swimBlend);
-    const float revTrim   = -0.22f - 0.07f * revPushPower; // Leaning clearly back (~13..17 deg past vertical)
+    const float revTrim   = -0.22f - 0.07f * revPushPower;
     const float trimAngle = clampf(lerpf(baseTrim, revTrim, m_reverseBlend)
                                        + 0.08f * clampf(-m_localUp * 0.25f, -0.5f, 0.5f),
                                    -0.42f, 1.54f);
@@ -206,12 +213,11 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
     const float hipRoll    = std::sin(m_swimPhase) * (0.045f + 0.075f * m_swimBlend) * (kickAmpRef / 0.32f);
     const float hipYaw     = std::cos(m_swimPhase) * (0.025f + 0.045f * m_swimBlend) * (kickAmpRef / 0.32f);
     const float hipPitchW  = std::sin(m_swimPhase * 2.0f) * 0.022f * m_swimBlend * waterScale;
-    const float revRecoil  = -0.09f * revPushPower * m_reverseBlend * waterScale; // Chest leans back slightly on each push
+    const float revRecoil  = -0.09f * revPushPower * m_reverseBlend * waterScale;
 
     const float turnBend  = clampf(m_smoothYawRate * 0.14f + m_localLeft * 0.028f, -0.26f, 0.26f);
     const float pitchArch = clampf(m_smoothPitch * 0.16f + m_localUp * 0.032f, -0.18f, 0.22f);
 
-    // Reverse adds gentle backward thoracic recline (total ~22-26 deg lean back while backing up)
     const float spineArchTotal = (0.24f * m_swimBlend + 0.06f * m_sprintBlend + pitchArch + 0.14f * m_reverseBlend);
     const float breathChest    = breathDelta * lerpf(0.055f, 0.030f, m_swimBlend);
 
@@ -229,7 +235,7 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
                              * rotY(-hipYaw * 0.20f + turnBend * 0.36f)
                              * rotZ(-hipRoll * 0.15f - turnBend * 0.30f * m_swimBlend);
 
-    // 4. Stabilized, anticipatory head & neck gaze (compensates both horizontal trim and backward recline!)
+    // 4. Stabilized, anticipatory head & neck gaze
     const float idleLookYaw   = (std::sin(m_idlePhase * 0.43f) * 0.16f + std::sin(m_idlePhase * 0.19f + 1.4f) * 0.10f)
                               * (1.0f - std::max(m_swimBlend, m_reverseBlend) * 0.85f);
     const float idleLookPitch = std::sin(m_idlePhase * 0.31f + 0.7f) * 0.06f * (1.0f - m_swimBlend);
@@ -255,7 +261,6 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
     m_headYaw   = lerpf(m_headYaw,   targetHeadYaw,   headAlpha);
     m_headPitch = lerpf(m_headPitch, targetHeadPitch, headAlpha);
 
-    // Allow negative chestTilt when leaning back so neck/head nod slightly forward to keep eyes level
     const float chestTilt      = clampf(trimAngle - spineArchTotal, -0.65f, 1.48f);
     const float lookCompPitch  = clampf(-chestTilt * 0.80f - m_headPitch, -1.18f, 0.58f);
     const float headTurnLocalY =  m_headYaw * std::cos(chestTilt);
@@ -282,12 +287,10 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
         const float turnSide   = clampf(side * m_smoothYawRate * 0.55f, -0.75f, 0.75f);
         const float strafeSide = clampf(side * m_localLeft * 0.08f, -0.35f, 0.35f);
 
-        // Hover posture
         const float hoverPitch  = -0.58f + 0.16f * scullX;
         const float hoverAbduct =  0.40f + 0.16f * scullCos;
         const float hoverElbow  = -0.72f + 0.18f * std::sin(scullPh - 0.65f);
 
-        // Cruise & Sprint postures
         const float cruisePitch  = -0.22f + 0.09f * swimOpp + 0.12f * m_accelSurge;
         const float cruiseAbduct =  0.28f + 0.06f * std::cos(m_swimPhase + (sideIdx == 0 ? 0.0f : kPi));
         const float cruiseElbow  = -0.44f + 0.10f * std::sin(m_swimPhase + (sideIdx == 0 ? kPi : 0.0f) - 0.6f);
@@ -300,9 +303,6 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
         const float swimAbduct = lerpf(cruiseAbduct, sprintAbduct, m_sprintBlend);
         const float swimElbow  = lerpf(cruiseElbow,  sprintElbow,  m_sprintBlend);
 
-        // Reverse push-off stroke (symmetrical two-handed forward thrust, zero circular waving):
-        //  Tucked at chest (revExtend=0): elbows bent back near ribs, hands ready at chest
-        //  Full thrust     (revExtend=1): arms driven straight forward & slightly out, palms pushing water forward
         const float revPitch  = lerpf(-0.34f, -1.42f, revExtend);
         const float revAbduct = lerpf( 0.24f,  0.46f, revExtend) + 0.06f * revPushPower;
         const float revElbow  = lerpf(-1.58f, -0.16f, revExtend);
@@ -327,10 +327,8 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
                                       -0.08f, 0.22f);
         const float clavFwd   = clampf(-uPitch * 0.12f + m_reverseBlend * 0.10f * revExtend, -0.06f, 0.22f);
 
-        // Wrist dorsiflexion (+side * Z) presses the flat of both palms straight forward during the push,
-        // then flattens edge-on during recovery to slice cleanly back to the chest without drag
         const float baseTwist     = lerpf(0.14f + 0.18f * scullFig8, lerpf(0.18f, 0.26f, m_sprintBlend), m_swimBlend);
-        const float revArmTwist   = lerpf(-0.22f, -0.42f, revPushPower); // Subtle inward thumb angle while pushing
+        const float revArmTwist   = lerpf(-0.22f, -0.42f, revPushPower);
         const float armTwist      = lerpf(baseTwist, revArmTwist, m_reverseBlend);
 
         const float baseWristFlex = lerpf(0.18f * std::sin(scullPh - 1.15f),
@@ -351,7 +349,6 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
         m_localRot[fArm] = rotX(elbowBend) * rotY(side * forearmPronate);
         m_localRot[hand] = rotZ(side * wristFlex) * rotX(wristPitch);
 
-        // Fingers: firm flat paddle during forward push, softly relaxed during slicing recovery
         const float baseCurl = lerpf(lerpf(0.32f + 0.10f * std::sin(scullPh - 1.4f),
                                            lerpf(0.20f, 0.12f, m_sprintBlend),
                                            m_swimBlend),
@@ -385,7 +382,7 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
         }
     }
 
-    // 6. Legs & whip-like 2-segment flexible scuba fins (forward flutter kick + reclined reverse balance kick)
+    // 6. Legs & whip-like 2-segment flexible scuba fins
     for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
         const float side   = (sideIdx == 0) ? 1.0f : -1.0f;
         const int thigh    = (sideIdx == 0) ? BONE_THIGH_L   : BONE_THIGH_R;
@@ -401,7 +398,7 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
 
         const float hoverHipBias = -0.22f;
         const float swimHipBias  =  lerpf(-0.02f, 0.03f, m_sprintBlend);
-        const float revHipBias   = -0.44f; // Legs angled naturally forward-down while torso leans back
+        const float revHipBias   = -0.44f;
         const float hipSwing     = std::sin(ph) * legAmp
                                + lerpf(lerpf(hoverHipBias, swimHipBias, m_swimBlend), revHipBias, m_reverseBlend);
 
@@ -426,7 +423,7 @@ void DiverAnimator::update(float dt, const DiverSkeleton& skeleton, const DiverA
         const float hipSplay = clampf(lerpf(0.034f, lerpf(0.022f, 0.016f, m_sprintBlend), m_swimBlend)
                                           + std::abs(m_smoothYawRate) * 0.012f
                                           + m_reverseBlend * 0.026f,
-                                          0.015f, 0.095f);
+                                      0.015f, 0.095f);
         const float hipTwist = side * lerpf(0.06f, 0.02f, m_swimBlend);
 
         m_localRot[thigh]  = rotX(hipSwing) * rotZ(side * hipSplay) * rotY(hipTwist);

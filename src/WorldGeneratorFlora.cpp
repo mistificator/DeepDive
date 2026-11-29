@@ -30,6 +30,16 @@ inline void alignUpAxisToDir(const QVector3D& dir, float& outYaw, float& outPitc
     outYaw = (hLen > 1e-4f) ? std::atan2(-d.x(), -d.z()) : flatYaw;
 }
 
+// Ортонормированный базис (roll = 0), по столбцам совпадающий с rotY * rotX в InstPropVert
+inline void makeInstPropBasis(float yaw, float pitch,
+                              QVector3D& outX, QVector3D& outY, QVector3D& outZ) {
+    const float cy = std::cos(yaw),   sy = std::sin(yaw);
+    const float cp = std::cos(pitch), sp = std::sin(pitch);
+    outX = QVector3D(cy, 0.0f, -sy).normalized();
+    outY = QVector3D(-sy * sp, cp, -cy * sp).normalized();
+    outZ = QVector3D(sy * cp, sp, cy * cp).normalized();
+}
+
 // Вспомогательная трубка / ветвь с замкнутой шапочкой на кончике (для кораллов и стеблей)
 void appendTaperedTube(std::vector<EnvVertex>& verts, std::vector<uint32_t>& inds,
                        const QVector3D& p0, const QVector3D& p1,
@@ -698,8 +708,10 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
     const auto& spires = ProcMath::getCentralSpires(seed);
 
     struct ChunkFloraTemp {
-        std::vector<EnvVertex> detailVerts;
-        std::vector<uint32_t>  detailInds;
+        std::vector<EnvVertex>      detailVerts;
+        std::vector<uint32_t>       detailInds;
+        std::vector<SphereCollider> spheres;
+        std::vector<OBBCollider>    obbs;
     };
 
     std::vector<ChunkFloraTemp> chunkTemps(TOTAL_CHUNKS);
@@ -724,7 +736,7 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                 float terrainMaxY  = chunk.maxBounds.y() - TERRAIN_BOUNDS_Y_PAD;
 
                 // ------------------------------------------------------------
-                // 1. Рощи гигантских пышных колонн ламинарии (кластерные аллеи)
+                // 1. Рощи гигантских пышных колонн ламинарии (мягкие, проходимые)
                 // ------------------------------------------------------------
                 float forestNoise = ProcMath::fbm(chunkCenterX * 0.0085f, 0.0f, chunkCenterZ * 0.0085f, 2, seed + 701u);
                 if (centerWallF < 0.56f && forestNoise > -0.34f) {
@@ -777,7 +789,7 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                 }
 
                 // ------------------------------------------------------------
-                // 2. Сплошной придонный ковёр травы и водорослей (PROP_GROUND_CARPET)
+                // 2. Сплошной придонный ковёр травы и водорослей (мягкий, проходимый)
                 // ------------------------------------------------------------
                 if (centerWallF < 0.66f) {
                     float meadowNoise = ProcMath::fbm(chunkCenterX * 0.011f, 1.5f, chunkCenterZ * 0.011f, 2, seed + 881u);
@@ -818,7 +830,7 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                 }
 
                 // ------------------------------------------------------------
-                // 3. Рифовые кораллы: ветвистые кусты (PROP_CORAL_BUSH) и пластинчатые (PROP_TABLE_FAN)
+                // 3. Жёсткие рифовые кораллы: ветвистые (PROP_CORAL_BUSH) и пластинчатые (PROP_TABLE_FAN)
                 // ------------------------------------------------------------
                 if (centerWallF < 0.68f) {
                     for (int f = 0; f < 34; ++f) {
@@ -851,11 +863,17 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                             alignUpAxisToDir((norm * 0.55f + QVector3D(0.0f, 0.45f, 0.0f)).normalized(),
                                              yaw, pitch, hc * TWO_PI);
 
+                            QVector3D basePos(wx, wy - 0.18f, wz);
                             PropGpuInstance inst;
-                            inst.posScaleXZ = QVector4D(wx, wy - 0.18f, wz, sc);
+                            inst.posScaleXZ = QVector4D(basePos.x(), basePos.y(), basePos.z(), sc);
                             inst.rotScaleY  = QVector4D(yaw, pitch, 0.0f, scY);
                             inst.tintFlags  = QVector4D(tint.x(), tint.y(), tint.z(), 0.0f);
                             chunk.propInstances[PROP_CORAL_BUSH].push_back(inst);
+
+                            // Компактный коллайдер по твёрдому центру кораллового куста
+                            QVector3D bx, by, bz;
+                            makeInstPropBasis(yaw, pitch, bx, by, bz);
+                            tmp.spheres.push_back({basePos + by * (0.82f * scY), sc * 0.72f});
                         } else if (norm.y() >= 0.62f) {
                             // Пластинчатый коралл: проверяем опору вокруг ножки, чтобы не висел на обрыве
                             float sc = 0.80f + hs * 0.85f;
@@ -876,12 +894,21 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                             alignUpAxisToDir((norm * 0.28f + QVector3D(0.0f, 0.72f, 0.0f)).normalized(),
                                              yaw, pitch, hc * TWO_PI);
                             QVector3D pos(wx, minFootY + 0.04f, wz);
+                            float scY = sc * 0.92f;
 
                             PropGpuInstance inst;
                             inst.posScaleXZ = QVector4D(pos.x(), pos.y(), pos.z(), sc);
-                            inst.rotScaleY  = QVector4D(yaw, pitch, 0.0f, sc * 0.92f);
+                            inst.rotScaleY  = QVector4D(yaw, pitch, 0.0f, scY);
                             inst.tintFlags  = QVector4D(tint.x(), tint.y(), tint.z(), 0.0f);
                             chunk.propInstances[PROP_TABLE_FAN].push_back(inst);
+
+                            // Плоский ориентированный OBB по многоярусным тарелкам коралла
+                            OBBCollider fanObb;
+                            makeInstPropBasis(yaw, pitch, fanObb.axisX, fanObb.axisY, fanObb.axisZ);
+                            fanObb.center = pos + fanObb.axisY * (0.66f * scY);
+                            fanObb.halfExtents = QVector3D(1.18f * sc, 0.48f * scY, 1.18f * sc);
+                            fanObb.boundingRadius = fanObb.halfExtents.length();
+                            tmp.obbs.push_back(fanObb);
                         }
                     }
                 }
@@ -973,18 +1000,29 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
 
                             float sink = (0.20f + (1.0f - sNorm.y()) * 0.75f) * std::max(scXZ, 0.55f);
                             QVector3D subTint = tint * (0.86f + kh2 * 0.26f);
+                            QVector3D basePos(sx, sy - sink, sz);
 
                             PropGpuInstance inst;
-                            inst.posScaleXZ = QVector4D(sx, sy - sink, sz, scXZ);
+                            inst.posScaleXZ = QVector4D(basePos.x(), basePos.y(), basePos.z(), scXZ);
                             inst.rotScaleY  = QVector4D(yaw, pitch, 0.0f, scY);
                             inst.tintFlags  = QVector4D(subTint.x(), subTint.y(), subTint.z(), 0.0f);
                             chunk.propInstances[PROP_BARREL_SPONGE].push_back(inst);
+
+                            // Точный OBB для средних и крупных толстостенных губок
+                            if (scY >= 0.72f) {
+                                OBBCollider spObb;
+                                makeInstPropBasis(yaw, pitch, spObb.axisX, spObb.axisY, spObb.axisZ);
+                                spObb.center = basePos + spObb.axisY * (0.72f * scY);
+                                spObb.halfExtents = QVector3D(0.66f * scXZ, 0.68f * scY, 0.66f * scXZ);
+                                spObb.boundingRadius = spObb.halfExtents.length();
+                                tmp.obbs.push_back(spObb);
+                            }
                         }
                     }
                 }
 
                 // ------------------------------------------------------------
-                // 5. Кустистые водоросли, анемоны и островки зелени на верхних плато (PROP_ANEMONE_PEN)
+                // 5. Кустистые водоросли, анемоны и островки зелени на верхних плато (мягкие, проходимые)
                 // ------------------------------------------------------------
                 if (centerWallF < 0.72f) {
                     for (int a = 0; a < 16; ++a) {
@@ -1136,7 +1174,6 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                             float patchMask = sampleCliffGrassPatchMask(cxP, czP, seed);
                             if (patchMask < 0.10f) continue;
 
-                            // Густая поляна из 4–7 перекрывающихся дернин
                             int tufts = 4 + static_cast<int>(hr * 3.9f);
                             float spreadR = 1.65f + hr * 1.65f;
                             for (int t = 0; t < tufts; ++t) {
@@ -1178,7 +1215,6 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
                             float patchMask = sampleCliffGrassPatchMask(baseX, baseZ, seed);
                             if (patchMask < 0.04f && h3 < 0.25f) continue;
 
-                            // 2–3 плотно сцепленных куста в каждой точке для сплошного ковра
                             int subTufts = (h4 > 0.45f) ? 3 : 2;
                             for (int st = 0; st < subTufts; ++st) {
                                 float sh1 = ProcMath::hash3(static_cast<int>(sIdx), k * 5 + st, 1, seed + 4057u);
@@ -1198,7 +1234,7 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
     }
     for (auto& w : workers) w.join();
 
-    // Объединяем статические абиссальные перья (detailRange) в общий буфер пропов
+    // Объединяем статические абиссальные перья (detailRange) и последовательно регистрируем коллайдеры флоры
     size_t totalVerts = 0;
     size_t totalInds  = 0;
     for (const auto& t : chunkTemps) {
@@ -1219,6 +1255,17 @@ void WorldGenerator::generateChunkFlora(WorldData& data, uint32_t seed) {
         chunk.detailRange.indexCount  = static_cast<uint32_t>(tmp.detailInds.size());
         for (uint32_t idx : tmp.detailInds) {
             data.propIndices.push_back(vBase + idx);
+        }
+
+        for (const auto& sph : tmp.spheres) {
+            uint32_t colId = static_cast<uint32_t>(data.collision.spheres.size());
+            data.collision.spheres.push_back(sph);
+            chunk.sphereColliderIds.push_back(colId);
+        }
+        for (const auto& obb : tmp.obbs) {
+            uint32_t colId = static_cast<uint32_t>(data.collision.obbs.size());
+            data.collision.obbs.push_back(obb);
+            chunk.obbColliderIds.push_back(colId);
         }
     }
 }

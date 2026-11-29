@@ -35,6 +35,23 @@ inline QVector3D faunaLocalToWorld(const FaunaAgent& a, const QVector3D& localPo
     return v3 + a.pos;
 }
 
+inline bool obbIntersectsSphere(const QVector3D& p, float radius, const OBBCollider& obb) {
+    const float broadR = obb.boundingRadius + radius;
+    const QVector3D d = p - obb.center;
+    if (d.lengthSquared() >= broadR * broadR) return false;
+
+    const float dx = QVector3D::dotProduct(d, obb.axisX);
+    const float dy = QVector3D::dotProduct(d, obb.axisY);
+    const float dz = QVector3D::dotProduct(d, obb.axisZ);
+    const float cx = ProcMath::clamp(dx, -obb.halfExtents.x(), obb.halfExtents.x());
+    const float cy = ProcMath::clamp(dy, -obb.halfExtents.y(), obb.halfExtents.y());
+    const float cz = ProcMath::clamp(dz, -obb.halfExtents.z(), obb.halfExtents.z());
+    const float ex = dx - cx;
+    const float ey = dy - cy;
+    const float ez = dz - cz;
+    return (ex * ex + ey * ey + ez * ez) < (radius * radius);
+}
+
 inline float effectiveFishRadius(const FaunaAgent& a) {
     return std::max(a.boundingRadius * 0.70f, 0.42f * a.scale);
 }
@@ -167,20 +184,54 @@ float DeepDiveEngine::sampleWhaleClearance(float x, float z) const {
         col.sampleHeight(x, z - trunkR)
     });
 
-    if (!col.cellSpheres.empty()) {
-        const int cx = std::clamp(static_cast<int>(std::floor((x + col.worldHalfSize) / col.chunkSize)),
-                                  0, col.chunksPerSide - 1);
-        const int cz = std::clamp(static_cast<int>(std::floor((z + col.worldHalfSize) / col.chunkSize)),
-                                  0, col.chunksPerSide - 1);
-        for (uint32_t id : col.cellSpheres[cz * col.chunksPerSide + cx]) {
-            const auto& sph = col.spheres[id];
-            const float topY = sph.center.y() + sph.radius;
-            if (topY <= maxObsY) continue;
-            const float dx = x - sph.center.x();
-            const float dz = z - sph.center.z();
-            const float rSum = sph.radius + trunkR * 0.85f;
-            if (dx * dx + dz * dz < rSum * rSum) {
-                maxObsY = topY;
+    if ((!col.cellSpheres.empty() || !col.cellObbs.empty()) && col.chunksPerSide > 0) {
+        const int minCx = std::clamp(static_cast<int>(std::floor((x - trunkR + col.worldHalfSize) / col.chunkSize)),
+                                     0, col.chunksPerSide - 1);
+        const int maxCx = std::clamp(static_cast<int>(std::floor((x + trunkR + col.worldHalfSize) / col.chunkSize)),
+                                     0, col.chunksPerSide - 1);
+        const int minCz = std::clamp(static_cast<int>(std::floor((z - trunkR + col.worldHalfSize) / col.chunkSize)),
+                                     0, col.chunksPerSide - 1);
+        const int maxCz = std::clamp(static_cast<int>(std::floor((z + trunkR + col.worldHalfSize) / col.chunkSize)),
+                                     0, col.chunksPerSide - 1);
+
+        for (int cz = minCz; cz <= maxCz; ++cz) {
+            for (int cx = minCx; cx <= maxCx; ++cx) {
+                const int cellIdx = cz * col.chunksPerSide + cx;
+
+                if (!col.cellSpheres.empty()) {
+                    for (uint32_t id : col.cellSpheres[cellIdx]) {
+                        const auto& sph = col.spheres[id];
+                        const float topY = sph.center.y() + sph.radius;
+                        if (topY <= maxObsY) continue;
+                        const float dx = x - sph.center.x();
+                        const float dz = z - sph.center.z();
+                        const float rSum = sph.radius + trunkR * 0.85f;
+                        if (dx * dx + dz * dz < rSum * rSum) {
+                            maxObsY = topY;
+                        }
+                    }
+                }
+
+                if (!col.cellObbs.empty()) {
+                    for (uint32_t id : col.cellObbs[cellIdx]) {
+                        const auto& obb = col.obbs[id];
+                        const float extY = std::abs(obb.axisX.y()) * obb.halfExtents.x()
+                                           + std::abs(obb.axisY.y()) * obb.halfExtents.y()
+                                           + std::abs(obb.axisZ.y()) * obb.halfExtents.z();
+                        const float topY = obb.center.y() + extY;
+                        if (topY <= maxObsY) continue;
+                        const float extX = std::abs(obb.axisX.x()) * obb.halfExtents.x()
+                                           + std::abs(obb.axisY.x()) * obb.halfExtents.y()
+                                           + std::abs(obb.axisZ.x()) * obb.halfExtents.z();
+                        const float extZ = std::abs(obb.axisX.z()) * obb.halfExtents.x()
+                                           + std::abs(obb.axisY.z()) * obb.halfExtents.y()
+                                           + std::abs(obb.axisZ.z()) * obb.halfExtents.z();
+                        if (std::abs(x - obb.center.x()) < extX + trunkR * 0.85f
+                            && std::abs(z - obb.center.z()) < extZ + trunkR * 0.85f) {
+                            maxObsY = topY;
+                        }
+                    }
+                }
             }
         }
     }
@@ -767,7 +818,7 @@ void DeepDiveEngine::updateFaunaAgents(float dt) {
             steer += computeWhaleAvoidanceForce(a.pos, a.boundingRadius, whaleMargin);
             steer += computeWhaleAvoidanceForce(a.pos + fwd * lookAhead, a.boundingRadius, whaleMargin) * 0.65f;
 
-            // Static environment avoidance
+            // Static environment avoidance (terrain, boulders, cliff crag OBBs & shipwrecks)
             steer += m_world.collision.computeAvoidanceForce(a.pos, a.boundingRadius, avoidMargin);
             steer += m_world.collision.computeAvoidanceForce(a.pos + fwd * lookAhead, a.boundingRadius, avoidMargin) * 0.85f;
 
@@ -988,7 +1039,6 @@ void DeepDiveEngine::updateSeagullAgents(float dt) {
             const QVector3D tangent(-radial.z() * orbitSign, 0.0f, radial.x() * orbitSign);
             steer += tangent * 4.2f;
 
-            // Keep gulls riding wide thermals rather than collapsing onto homeCenter
             if (homeDist > g.homeRadius) {
                 const float pull = (homeDist - g.homeRadius) / std::max(g.homeRadius, 1.0f);
                 steer += radial * (pull * 10.5f + 2.4f);
@@ -997,7 +1047,6 @@ void DeepDiveEngine::updateSeagullAgents(float dt) {
             }
         }
 
-        // Gentle thermal drift and lateral soaring wave
         const QVector3D side(-fwd.z(), 0.0f, fwd.x());
         steer += side * (std::sin(m_time * 0.48f + g.phase) * 1.45f);
 
@@ -1009,14 +1058,12 @@ void DeepDiveEngine::updateSeagullAgents(float dt) {
         const float targetY    = ProcMath::clamp(std::max(thermalAlt, safeFloorY), minAirY, maxAirY);
         steer.setY(steer.y() + (targetY - g.pos.y()) * 1.65f);
 
-        // Keep soaring birds inside the volcanic caldera sky
         const float rCenter = std::sqrt(g.pos.x() * g.pos.x() + g.pos.z() * g.pos.z());
         if (rCenter > maxPlayR) {
             const QVector3D inward(-g.pos.x() / rCenter, 0.0f, -g.pos.z() / rCenter);
             steer += inward * ((rCenter - maxPlayR) * 0.45f + 4.0f);
         }
 
-        // Soft gull-to-gull separation
         for (size_t j = 0; j < count; ++j) {
             if (i == j) continue;
             const QVector3D diff = g.pos - gulls[j].pos;
@@ -1042,7 +1089,6 @@ void DeepDiveEngine::updateSeagullAgents(float dt) {
         g.vel = dir * targetSpd;
         g.pos += g.vel * dt;
 
-        // Hard floor clearance above waves and sea stacks
         const float hardMinY = std::max(minAirY, m_world.collision.sampleHeight(g.pos.x(), g.pos.z()) + 6.0f);
         if (g.pos.y() < hardMinY) {
             g.pos.setY(hardMinY);
@@ -1058,7 +1104,6 @@ void DeepDiveEngine::updateSeagullAgents(float dt) {
         const float targetPitch = ProcMath::clamp(std::atan2(g.vel.y(), std::max(horizSpd, 0.5f)), -0.35f, 0.35f);
         g.pitch = ProcMath::mix(g.pitch, targetPitch, k);
 
-        // Graceful soaring bank into turns
         const float targetBank = ProcMath::clamp(-dYaw * 2.6f, -0.58f, 0.58f);
         g.bank = ProcMath::mix(g.bank, targetBank, ProcMath::clamp(dt * 3.2f, 0.0f, 1.0f));
     }
@@ -1089,16 +1134,26 @@ void DeepDiveEngine::updateCrabAgents(float dt) {
         outN = col.sampleNormal(x, z);
         if (outN.y() < 0.62f) return false;
 
-        if (!col.cellSpheres.empty() && col.chunksPerSide > 0) {
+        if ((!col.cellSpheres.empty() || !col.cellObbs.empty()) && col.chunksPerSide > 0) {
+            const float crabR = c.boundingRadius * 0.9f;
             const int cx = std::clamp(static_cast<int>(std::floor((x + col.worldHalfSize) / col.chunkSize)),
                                       0, col.chunksPerSide - 1);
             const int cz = std::clamp(static_cast<int>(std::floor((z + col.worldHalfSize) / col.chunkSize)),
                                       0, col.chunksPerSide - 1);
+            const int cellIdx = cz * col.chunksPerSide + cx;
             const QVector3D p(x, outY + 0.25f, z);
-            for (uint32_t id : col.cellSpheres[cz * col.chunksPerSide + cx]) {
-                const auto& sph = col.spheres[id];
-                const float rSum = sph.radius + c.boundingRadius * 0.9f;
-                if ((p - sph.center).lengthSquared() < rSum * rSum) return false;
+
+            if (!col.cellSpheres.empty()) {
+                for (uint32_t id : col.cellSpheres[cellIdx]) {
+                    const auto& sph = col.spheres[id];
+                    const float rSum = sph.radius + crabR;
+                    if ((p - sph.center).lengthSquared() < rSum * rSum) return false;
+                }
+            }
+            if (!col.cellObbs.empty()) {
+                for (uint32_t id : col.cellObbs[cellIdx]) {
+                    if (obbIntersectsSphere(p, crabR, col.obbs[id])) return false;
+                }
             }
         }
         return true;
@@ -1108,7 +1163,6 @@ void DeepDiveEngine::updateCrabAgents(float dt) {
         auto& c  = crabs[i];
         auto& st = m_crabStates[i];
 
-        // Skip distant crab AI outside visible/active range
         const float dCam2 = (c.pos - m_camPos).lengthSquared();
         const float dPlr2 = (c.pos - m_playerPos).lengthSquared();
         if (dCam2 > ACTIVE_DIST2 && dPlr2 > ACTIVE_DIST2) continue;
@@ -1171,7 +1225,7 @@ void DeepDiveEngine::updateCrabAgents(float dt) {
         st.currentSpeed = ProcMath::mix(st.currentSpeed, targetSpeed,
                                         ProcMath::clamp(dt * (targetSpeed > st.currentSpeed ? 8.5f : 10.0f), 0.0f, 1.0f));
 
-        // 3. Sideways locomotion along sloped shoreline rock with cliff-edge & boulder guard
+        // 3. Sideways locomotion along sloped shoreline rock with cliff-edge, boulder & crag OBB guard
         float curY = col.sampleHeight(c.pos.x(), c.pos.z());
         QVector3D curN = col.sampleNormal(c.pos.x(), c.pos.z());
 
@@ -1455,12 +1509,10 @@ void DeepDiveEngine::resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed
         }
     }
 
-    // Re-clamp player against terrain/rocks if fauna pushed the player near geometry
+    // Re-clamp full multi-sphere player hull against terrain, boulders & crag OBBs if pushed by fauna
     if (playerHitFauna) {
         m_playerColliding = true;
-        m_world.collision.resolveSphereCollision(
-            m_playerPos, &m_playerVel,
-            pRadius, playerFloorMargin(),
+        resolvePlayerEnvironmentCollision(
             m_isAirborne ? AIRBORNE_SURFACE_MARGIN : playerSurfaceMargin());
     }
 }

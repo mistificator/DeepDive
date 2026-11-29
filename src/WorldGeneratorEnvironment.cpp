@@ -479,8 +479,17 @@ bool CollisionWorld::resolveSphereCollision(QVector3D& pos, QVector3D* vel, floa
     };
 
     const bool hasGrid = !cellSpheres.empty() || !cellObbs.empty();
+    const float effFloorR = radius + minFloorMargin;
 
-    for (int iter = 0; iter < 2; ++iter) {
+    constexpr float kDiag = 0.70710678f;
+    static constexpr float kDirs8[8][2] = {
+        { 1.0f,  0.0f}, {-1.0f,  0.0f}, { 0.0f,  1.0f}, { 0.0f, -1.0f},
+        { kDiag, kDiag}, {-kDiag, kDiag}, { kDiag, -kDiag}, {-kDiag, -kDiag}
+    };
+
+    for (int iter = 0; iter < 4; ++iter) {
+        bool iterHit = false;
+
         float r2 = pos.x() * pos.x() + pos.z() * pos.z();
         float maxR = ProcMath::PLAYABLE_HARD_RADIUS - radius;
         if (r2 > maxR * maxR && r2 > 1e-8f) {
@@ -490,6 +499,7 @@ bool CollisionWorld::resolveSphereCollision(QVector3D& pos, QVector3D* vel, floa
             pos.setZ(-inward.z() * maxR);
             slideVelocity(inward);
             collided = true;
+            iterHit  = true;
         }
 
         float maxY = ProcMath::WATER_SURFACE_Y - surfaceMargin;
@@ -497,9 +507,9 @@ bool CollisionWorld::resolveSphereCollision(QVector3D& pos, QVector3D* vel, floa
             pos.setY(maxY);
             slideVelocity(QVector3D(0.0f, -1.0f, 0.0f));
             collided = true;
+            iterHit  = true;
         }
 
-        float effFloorR = radius + minFloorMargin;
         float hCenter = sampleHeight(pos.x(), pos.z());
         QVector3D nCenter = sampleNormal(pos.x(), pos.z());
         float signedDist = (pos.y() - hCenter) * nCenter.y();
@@ -508,82 +518,95 @@ bool CollisionWorld::resolveSphereCollision(QVector3D& pos, QVector3D* vel, floa
             pos += nCenter * push;
             slideVelocity(nCenter);
             collided = true;
+            iterHit  = true;
         }
 
-        const float probeOff = radius * 0.78f;
-        const float dirs[4][2] = {{1.0f, 0.0f}, {-1.0f, 0.0f}, {0.0f, 1.0f}, {0.0f, -1.0f}};
-        for (const auto& d : dirs) {
+        // 8-сторонний горизонтальный зонд крутых склонов (учитывает диагонали и 3D-скульптинг скал)
+        const float probeOff = std::max(radius + 0.24f, 0.72f);
+        for (const auto& d : kDirs8) {
             float px = pos.x() + d[0] * probeOff;
             float pz = pos.z() + d[1] * probeOff;
             float hp = sampleHeight(px, pz);
-            if (pos.y() < hp + radius * 0.45f) {
+            if (hp > hCenter + 0.08f && pos.y() < hp + radius * 0.62f) {
                 QVector3D np = sampleNormal(px, pz);
-                QVector3D pushDir = (np + QVector3D(-d[0] * 0.6f, 0.15f, -d[1] * 0.6f)).normalized();
-                float depthPen = std::min((hp + radius * 0.45f) - pos.y(), radius * 0.85f);
-                pos += pushDir * (depthPen * 0.55f);
+                QVector3D pushDir = (np + QVector3D(-d[0] * 0.72f, 0.14f, -d[1] * 0.72f)).normalized();
+                float depthPen = std::min((hp + radius * 0.62f) - pos.y(), radius * 0.95f);
+                pos += pushDir * (depthPen * 0.56f);
                 slideVelocity(pushDir);
                 collided = true;
+                iterHit  = true;
             }
         }
 
+        if (hasGrid) {
+            int minX = worldToChunkCoord(pos.x() - radius, worldHalfSize, chunkSize, chunksPerSide);
+            int maxX = worldToChunkCoord(pos.x() + radius, worldHalfSize, chunkSize, chunksPerSide);
+            int minZ = worldToChunkCoord(pos.z() - radius, worldHalfSize, chunkSize, chunksPerSide);
+            int maxZ = worldToChunkCoord(pos.z() + radius, worldHalfSize, chunkSize, chunksPerSide);
+            const bool multiCell = (minX != maxX || minZ != maxZ);
+
+            SmallIdSet seenSpheres;
+            SmallIdSet seenObbs;
+
+            for (int cz = minZ; cz <= maxZ; ++cz) {
+                for (int cx = minX; cx <= maxX; ++cx) {
+                    const int cellIdx = cz * chunksPerSide + cx;
+
+                    if (!cellSpheres.empty()) {
+                        for (uint32_t id : cellSpheres[cellIdx]) {
+                            if (multiCell && !seenSpheres.insert(id)) continue;
+                            const auto& s = spheres[id];
+                            QVector3D diff = pos - s.center;
+                            float minDist = s.radius + radius;
+                            float d2 = diff.lengthSquared();
+                            if (d2 < minDist * minDist) {
+                                float d = std::sqrt(std::max(d2, 1e-8f));
+                                QVector3D n = (d > 1e-4f) ? (diff / d) : QVector3D(0.0f, 1.0f, 0.0f);
+                                pos = s.center + n * minDist;
+                                slideVelocity(n);
+                                collided = true;
+                                iterHit  = true;
+                            }
+                        }
+                    }
+
+                    if (!cellObbs.empty()) {
+                        for (uint32_t id : cellObbs[cellIdx]) {
+                            if (multiCell && !seenObbs.insert(id)) continue;
+                            const auto& o = obbs[id];
+                            float broadR = o.boundingRadius + radius;
+                            if ((pos - o.center).lengthSquared() > broadR * broadR) continue;
+
+                            QVector3D closest, pushN;
+                            float pen = 0.0f;
+                            computeClosestPointOnOBB(pos, o, closest, pushN, pen, radius);
+                            if (pen > 0.0f) {
+                                pos += pushN * pen;
+                                slideVelocity(pushN);
+                                collided = true;
+                                iterHit  = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Финальный контроль пола и потолка воды в конце итерации (исключает продавливание козырьком под грунт)
         float hFinal = sampleHeight(pos.x(), pos.z());
         if (pos.y() < hFinal + effFloorR * 0.72f) {
             pos.setY(hFinal + effFloorR * 0.72f);
             slideVelocity(QVector3D(0.0f, 1.0f, 0.0f));
             collided = true;
+            iterHit  = true;
+        }
+        if (pos.y() > maxY) {
+            pos.setY(maxY);
+            slideVelocity(QVector3D(0.0f, -1.0f, 0.0f));
+            collided = true;
         }
 
-        if (!hasGrid) continue;
-
-        int minX = worldToChunkCoord(pos.x() - radius, worldHalfSize, chunkSize, chunksPerSide);
-        int maxX = worldToChunkCoord(pos.x() + radius, worldHalfSize, chunkSize, chunksPerSide);
-        int minZ = worldToChunkCoord(pos.z() - radius, worldHalfSize, chunkSize, chunksPerSide);
-        int maxZ = worldToChunkCoord(pos.z() + radius, worldHalfSize, chunkSize, chunksPerSide);
-        const bool multiCell = (minX != maxX || minZ != maxZ);
-
-        SmallIdSet seenSpheres;
-        SmallIdSet seenObbs;
-
-        for (int cz = minZ; cz <= maxZ; ++cz) {
-            for (int cx = minX; cx <= maxX; ++cx) {
-                const int cellIdx = cz * chunksPerSide + cx;
-
-                if (!cellSpheres.empty()) {
-                    for (uint32_t id : cellSpheres[cellIdx]) {
-                        if (multiCell && !seenSpheres.insert(id)) continue;
-                        const auto& s = spheres[id];
-                        QVector3D diff = pos - s.center;
-                        float minDist = s.radius + radius;
-                        float d2 = diff.lengthSquared();
-                        if (d2 < minDist * minDist) {
-                            float d = std::sqrt(std::max(d2, 1e-8f));
-                            QVector3D n = (d > 1e-4f) ? (diff / d) : QVector3D(0.0f, 1.0f, 0.0f);
-                            pos = s.center + n * minDist;
-                            slideVelocity(n);
-                            collided = true;
-                        }
-                    }
-                }
-
-                if (!cellObbs.empty()) {
-                    for (uint32_t id : cellObbs[cellIdx]) {
-                        if (multiCell && !seenObbs.insert(id)) continue;
-                        const auto& o = obbs[id];
-                        float broadR = o.boundingRadius + radius;
-                        if ((pos - o.center).lengthSquared() > broadR * broadR) continue;
-
-                        QVector3D closest, pushN;
-                        float pen = 0.0f;
-                        computeClosestPointOnOBB(pos, o, closest, pushN, pen, radius);
-                        if (pen > 0.0f) {
-                            pos += pushN * pen;
-                            slideVelocity(pushN);
-                            collided = true;
-                        }
-                    }
-                }
-            }
-        }
+        if (!iterHit) break;
     }
     return collided;
 }
@@ -698,13 +721,11 @@ void WorldGenerator::generateTerrainChunks(WorldData& data, uint32_t seed) {
     data.chunks.resize(TOTAL_CHUNKS);
     std::vector<ChunkTerrainTemp> chunkTemps(TOTAL_CHUNKS);
 
-    // Точная глобальная координата по целому индексу узла (битовая идентичность на стыках чанков)
     auto gridWorldCoord = [&](int gIdx) -> float {
         return static_cast<float>(-static_cast<double>(HALF_W) +
                                   (static_cast<double>(gIdx) * static_cast<double>(CHUNK_SZ)) / static_cast<double>(N));
     };
 
-    // Детерминированный 3D-скульптинг скальной стены (ломает регулярную сетку, формирует слои и сколы)
     auto evalSculptedPoint = [&](float wx, float wy, float wz, float gx, float gz) -> QVector3D {
         float slopeMag = std::sqrt(gx * gx + gz * gz);
         float steep = ProcMath::smoothstep(0.28f, 1.35f, slopeMag);
@@ -723,7 +744,6 @@ void WorldGenerator::generateTerrainChunks(WorldData& data, uint32_t seed) {
         float fractureIn = (1.0f - ProcMath::smoothstep(0.04f, 0.24f, crack3D)) * -0.48f;
         float tanJitter  = ProcMath::fbm(wx * 0.14f + 9.3f, wy * 0.12f, wz * 0.14f - 4.7f, 2, seed + 5417u);
 
-        // Запас от схлопывания полуячеек LOD0 (шаг 0.5 * CELL_SZ)
         float maxPush    = 0.24f * CELL_SZ;
         float normalPush = ProcMath::clamp((macroBlock * 0.58f + crag3D * 0.68f + fractureIn) * 0.72f, -1.0f, 1.0f);
         float tanPush    = ProcMath::clamp(tanJitter, -0.75f, 0.75f) * 0.36f;
@@ -988,7 +1008,6 @@ void WorldGenerator::generateTerrainChunks(WorldData& data, uint32_t seed) {
                     }
                 }
 
-                // Контурно-ориентированная триангуляция квада (диагональ ложится вдоль линии обрыва)
                 auto emitAdaptiveQuad = [&](std::vector<uint32_t>& outInds,
                                             uint32_t v00, uint32_t v10, uint32_t v01, uint32_t v11) {
                     float dMain = std::abs(tmp.verts[v00].pos.y() - tmp.verts[v11].pos.y());
@@ -1200,7 +1219,6 @@ void WorldGenerator::generateTerrainChunks(WorldData& data, uint32_t seed) {
                     }
                 }
 
-                // Запас +32м по Y учитывает высоту колонн ламинарии и используется как быстрый тест наличия надводных скал
                 chunk.minBounds = QVector3D(originX - CELL_SZ, minY - SKIRT_DROP, originZ - CELL_SZ);
                 chunk.maxBounds = QVector3D(originX + CHUNK_SZ + CELL_SZ, maxY + 32.0f, originZ + CHUNK_SZ + CELL_SZ);
                 chunk.center    = (chunk.minBounds + chunk.maxBounds) * 0.5f;
@@ -1260,7 +1278,7 @@ void WorldGenerator::generateTerrainChunks(WorldData& data, uint32_t seed) {
 }
 
 // ============================================================================
-// ПРОТОТИПЫ И РАССЕЛЕНИЕ КАМНЕЙ / СКАЛЬНЫХ УСТУПОВ (+ СФЕР-КОЛЛАЙДЕРЫ)
+// ПРОТОТИПЫ И РАССЕЛЕНИЕ КАМНЕЙ / СКАЛЬНЫХ УСТУПОВ (+ ТОЧНЫЕ КОЛЛАЙДЕРЫ)
 // ============================================================================
 
 void WorldGenerator::generateEnvironmentPrototypes(WorldData& data) {
@@ -1286,7 +1304,32 @@ void WorldGenerator::generateChunkRocks(WorldData& data, uint32_t seed) {
     constexpr float HALF_W = ProcMath::WORLD_HALF_SIZE;
     const auto& pits = ProcMath::getAbyssalPits(seed);
 
+    // Вычисляем точные локальные габариты прототипов из сгенерированных вершин (без «угадывания» констант)
+    QVector3D cragMin( 1e6f,  1e6f,  1e6f);
+    QVector3D cragMax(-1e6f, -1e6f, -1e6f);
+    for (const auto& v : data.propPrototypes[PROP_CLIFF_CRAG].lod0Verts) {
+        cragMin.setX(std::min(cragMin.x(), v.pos.x()));
+        cragMin.setY(std::min(cragMin.y(), v.pos.y()));
+        cragMin.setZ(std::min(cragMin.z(), v.pos.z()));
+        cragMax.setX(std::max(cragMax.x(), v.pos.x()));
+        cragMax.setY(std::max(cragMax.y(), v.pos.y()));
+        cragMax.setZ(std::max(cragMax.z(), v.pos.z()));
+    }
+    const QVector3D cragCenterLocal = (cragMin.x() < cragMax.x())
+                                          ? (0.5f * (cragMin + cragMax))
+                                          : QVector3D(0.0f, 0.0f, 0.34f);
+    const QVector3D cragHalfLocal   = (cragMin.x() < cragMax.x())
+                                        ? (0.5f * (cragMax - cragMin))
+                                        : QVector3D(1.55f, 0.85f, 1.45f);
+
+    float boulderMaxR = 0.0f;
+    for (const auto& v : data.propPrototypes[PROP_BOULDER_CHUNK].lod0Verts) {
+        boulderMaxR = std::max(boulderMaxR, v.pos.length());
+    }
+    const float boulderRadScale = (boulderMaxR > 0.2f) ? (boulderMaxR * 0.94f) : 1.06f;
+
     std::vector<std::vector<SphereCollider>> chunkSpheres(TOTAL_CHUNKS);
+    std::vector<std::vector<OBBCollider>>    chunkObbs(TOTAL_CHUNKS);
     unsigned int numThreads = std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::thread> workers;
     workers.reserve(numThreads);
@@ -1299,6 +1342,7 @@ void WorldGenerator::generateChunkRocks(WorldData& data, uint32_t seed) {
             for (int ci = startChunk; ci < endChunk; ++ci) {
                 WorldChunk& chunk = data.chunks[ci];
                 auto& spheresOut = chunkSpheres[ci];
+                auto& obbsOut    = chunkObbs[ci];
 
                 float originX = -HALF_W + chunk.cx * CHUNK_SZ;
                 float originZ = -HALF_W + chunk.cz * CHUNK_SZ;
@@ -1355,8 +1399,8 @@ void WorldGenerator::generateChunkRocks(WorldData& data, uint32_t seed) {
                         inst.tintFlags  = QVector4D(tint.x(), tint.y(), tint.z(), 0.0f);
                         chunk.propInstances[PROP_BOULDER_CHUNK].push_back(inst);
 
-                        if (scaleXZ >= 2.2f) {
-                            spheresOut.push_back({center, std::max(scaleXZ, scaleY) * 0.96f});
+                        if (scaleXZ >= 0.85f) {
+                            spheresOut.push_back({center, std::max(scaleXZ, scaleY) * boulderRadScale});
                         }
                     }
                 }
@@ -1402,11 +1446,14 @@ void WorldGenerator::generateChunkRocks(WorldData& data, uint32_t seed) {
                             if (isCliffFoot && !isSteepWall) {
                                 float bXZ = 1.15f + hs * 1.95f;
                                 float bY  = bXZ * (0.52f + hr * 0.36f);
+                                QVector3D bCenter(wx, wy + bY * 0.18f, wz);
                                 PropGpuInstance inst;
-                                inst.posScaleXZ = QVector4D(wx, wy + bY * 0.18f, wz, bXZ);
+                                inst.posScaleXZ = QVector4D(bCenter.x(), bCenter.y(), bCenter.z(), bXZ);
                                 inst.rotScaleY  = QVector4D(hr * TWO_PI, (hs - 0.5f) * 0.40f, (jx - 0.5f) * 0.40f, bY);
                                 inst.tintFlags  = QVector4D(tint.x(), tint.y(), tint.z(), 0.0f);
                                 chunk.propInstances[PROP_BOULDER_CHUNK].push_back(inst);
+
+                                spheresOut.push_back({bCenter, std::max(bXZ, bY) * boulderRadScale});
                                 continue;
                             }
 
@@ -1427,9 +1474,23 @@ void WorldGenerator::generateChunkRocks(WorldData& data, uint32_t seed) {
                             chunk.propInstances[PROP_CLIFF_CRAG].push_back(inst);
                             ++placedCrags;
 
-                            if (scaleXZ >= 2.8f) {
-                                spheresOut.push_back({pos + norm * (scaleXZ * 0.42f), scaleXZ * 0.78f});
-                            }
+                            // Точный ориентированный OBB-коллайдер по реальным вершинам прототипа PROP_CLIFF_CRAG
+                            const float cy = std::cos(yaw),   sy = std::sin(yaw);
+                            const float cp = std::cos(pitch), sp = std::sin(pitch);
+                            const float cb = std::cos(roll),  sb = std::sin(roll);
+                            OBBCollider cragObb;
+                            cragObb.axisX = QVector3D(cy * cb - sy * sp * sb,  cp * sb, -sy * cb - cy * sp * sb).normalized();
+                            cragObb.axisY = QVector3D(-cy * sb - sy * sp * cb, cp * cb,  sy * sb - cy * sp * cb).normalized();
+                            cragObb.axisZ = QVector3D(sy * cp,                 sp,       cy * cp).normalized();
+                            cragObb.center = pos
+                                             + cragObb.axisX * (cragCenterLocal.x() * scaleXZ)
+                                             + cragObb.axisY * (cragCenterLocal.y() * scaleY)
+                                             + cragObb.axisZ * (cragCenterLocal.z() * scaleXZ);
+                            cragObb.halfExtents = QVector3D(cragHalfLocal.x() * scaleXZ * 0.94f + 0.12f,
+                                                            cragHalfLocal.y() * scaleY  * 0.94f + 0.10f,
+                                                            cragHalfLocal.z() * scaleXZ * 0.94f + 0.12f);
+                            cragObb.boundingRadius = cragObb.halfExtents.length();
+                            obbsOut.push_back(cragObb);
                         }
                     }
                 }
@@ -1438,13 +1499,18 @@ void WorldGenerator::generateChunkRocks(WorldData& data, uint32_t seed) {
     }
     for (auto& w : workers) w.join();
 
-    // Последовательная регистрация сфер-коллайдеров в CollisionWorld и чанках
+    // Последовательная регистрация сфер- и OBB-коллайдеров в CollisionWorld и чанках
     for (int ci = 0; ci < TOTAL_CHUNKS; ++ci) {
         WorldChunk& chunk = data.chunks[ci];
         for (const auto& sph : chunkSpheres[ci]) {
             uint32_t colId = static_cast<uint32_t>(data.collision.spheres.size());
             data.collision.spheres.push_back(sph);
             chunk.sphereColliderIds.push_back(colId);
+        }
+        for (const auto& obb : chunkObbs[ci]) {
+            uint32_t colId = static_cast<uint32_t>(data.collision.obbs.size());
+            data.collision.obbs.push_back(obb);
+            chunk.obbColliderIds.push_back(colId);
         }
     }
 }

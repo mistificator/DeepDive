@@ -28,6 +28,12 @@ void UnderwaterSynthDevice::setParameters(float depthFactor, float swimSpeed, in
     m_timeScale.store(std::clamp(timeScale, 0.2f, 1.0f), std::memory_order_relaxed);
 }
 
+void UnderwaterSynthDevice::setDiverBreathing(bool active, bool exhaling, float breathPhase) {
+    m_diverActive.store(active ? 1.0f : 0.0f, std::memory_order_relaxed);
+    m_diverExhaling.store(exhaling ? 1 : 0, std::memory_order_relaxed);
+    m_diverBreathPhase.store(breathPhase, std::memory_order_relaxed);
+}
+
 void UnderwaterSynthDevice::setMasterVolume(float volume) {
     m_masterVolume.store(std::clamp(volume, 0.0f, 1.0f), std::memory_order_relaxed);
 }
@@ -169,12 +175,15 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     if (framesToRender <= 0) return 0;
 
     const float dt = 1.0f / static_cast<float>(m_sampleRate);
-    const float targetDepth     = m_depthFactor.load(std::memory_order_relaxed);
-    const float targetSpeed     = m_swimSpeed.load(std::memory_order_relaxed);
-    const int   biomeIdx        = m_biomeIndex.load(std::memory_order_relaxed);
-    const float targetAir       = m_aboveWater.load(std::memory_order_relaxed);
-    const float targetTimeScale = m_timeScale.load(std::memory_order_relaxed);
-    const float targetVol       = m_muted.load(std::memory_order_relaxed)
+    const float targetDepth       = m_depthFactor.load(std::memory_order_relaxed);
+    const float targetSpeed       = m_swimSpeed.load(std::memory_order_relaxed);
+    const int   biomeIdx          = m_biomeIndex.load(std::memory_order_relaxed);
+    const float targetAir         = m_aboveWater.load(std::memory_order_relaxed);
+    const float targetTimeScale   = m_timeScale.load(std::memory_order_relaxed);
+    const float targetDiverActive = m_diverActive.load(std::memory_order_relaxed);
+    const bool  diverExhalingNow  = (m_diverExhaling.load(std::memory_order_relaxed) != 0);
+    const float diverBreathPh     = m_diverBreathPhase.load(std::memory_order_relaxed);
+    const float targetVol         = m_muted.load(std::memory_order_relaxed)
                                 ? 0.0f
                                 : m_masterVolume.load(std::memory_order_relaxed);
 
@@ -189,8 +198,9 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     }
 
     // Резкий (~35 мс) безщелчковый кроссфейд между подводным и воздушным миксом
-    const float airSmoothAlpha = 1.0f - std::exp(-dt / 0.035f);
-    const float tsSmoothAlpha  = 1.0f - std::exp(-dt / 0.080f);
+    const float airSmoothAlpha   = 1.0f - std::exp(-dt / 0.035f);
+    const float tsSmoothAlpha    = 1.0f - std::exp(-dt / 0.080f);
+    const float scubaSmoothAlpha = 1.0f - std::exp(-dt / 0.055f);
 
     // Аккорды биолюминесцентного пэда для трех биомов (Гц)
     static const float biomeChords[3][4] = {
@@ -226,7 +236,7 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
         const float whiteR = nextRandom01() * 2.0f - 1.0f;
 
         // ====================================================================
-        // ПОДВОДНЫЙ КОНТУР (утробный гул, обтекание, пузырьки, кит, пэд, эхо)
+        // ПОДВОДНЫЙ КОНТУР (утробный гул, обтекание, дыхание, пузырьки, кит, пэд, эхо)
         // ====================================================================
         m_brownL = (m_brownL + 0.025f * whiteL) * 0.975f;
         m_brownR = (m_brownR + 0.025f * whiteR) * 0.975f;
@@ -253,6 +263,66 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
         float uwDryL = rumLowL * 0.38f + (whBandL * 0.7f + whLowL * 0.3f) * swimGain;
         float uwDryR = rumLowR * 0.38f + (whBandR * 0.7f + whLowR * 0.3f) * swimGain;
 
+        float fxSendL = 0.0f;
+        float fxSendR = 0.0f;
+
+        // Дыхание через регулятор акваланга (мягкий вдох клапана + пузырящийся выдох в такт DiverAnimator)
+        m_smoothDiverActive += (targetDiverActive - m_smoothDiverActive) * scubaSmoothAlpha;
+        const float bNorm = std::clamp(diverBreathPh / TWO_PI, 0.0f, 1.0f);
+        float targetInhale = 0.0f;
+        float targetExhale = 0.0f;
+        if (m_smoothDiverActive > 0.01f && uwMix > 0.25f) {
+            if (bNorm < 0.40f) {
+                targetInhale = std::sin((bNorm / 0.40f) * PI);
+            } else if (diverExhalingNow) {
+                const float uEx = std::clamp((bNorm - 0.40f) / 0.432f, 0.0f, 1.0f);
+                targetExhale = std::sin(uEx * PI);
+            }
+        }
+        m_smoothInhaleEnv += (targetInhale - m_smoothInhaleEnv) * scubaSmoothAlpha;
+        m_smoothExhaleEnv += (targetExhale - m_smoothExhaleEnv) * scubaSmoothAlpha;
+
+        if (m_smoothDiverActive > 0.25f && uwMix > 0.30f) {
+            if (diverExhalingNow && !m_prevDiverExhale) {
+                for (int k = 0; k < 3; ++k) {
+                    spawnBubble(0.85f);
+                }
+            }
+            if (m_smoothExhaleEnv > 0.08f) {
+                const float scubaBubbleRate = 18.0f * m_smoothExhaleEnv * m_smoothDiverActive;
+                if (nextRandom01() < scubaBubbleRate * dt) {
+                    spawnBubble(0.75f);
+                }
+            }
+        }
+        m_prevDiverExhale = diverExhalingNow && (m_smoothDiverActive > 0.25f);
+
+        if (m_smoothDiverActive > 0.005f) {
+            // Вдох через вторую ступень (приглушённый шип воздуха сквозь клапан)
+            const float inhCut = TWO_PI * (980.0f + m_smoothInhaleEnv * 520.0f) / m_sampleRate;
+            float inLowL = 0.0f, inBandL = 0.0f, inLowR = 0.0f, inBandR = 0.0f;
+            m_scubaInhaleFilterL.process(whiteL, inhCut, 0.58f, inLowL, inBandL);
+            m_scubaInhaleFilterR.process(whiteR, inhCut * 1.03f, 0.58f, inLowR, inBandR);
+            const float inhGain = 0.044f * m_smoothInhaleEnv * m_smoothDiverActive;
+
+            // Выдох в дефлекторы (мягкий бурлящий поток низких и средних частот)
+            const float exhFlutter = 0.72f + 0.28f * std::sin(static_cast<float>(m_dspTime * 34.0));
+            const float exhCut = TWO_PI * (240.0f + m_smoothExhaleEnv * 210.0f) / m_sampleRate;
+            float exLowL = 0.0f, exBandL = 0.0f, exLowR = 0.0f, exBandR = 0.0f;
+            m_scubaExhaleFilterL.process(whiteL, exhCut, 0.65f, exLowL, exBandL);
+            m_scubaExhaleFilterR.process(whiteR, exhCut * 0.96f, 0.65f, exLowR, exBandR);
+            const float exhGain = 0.072f * m_smoothExhaleEnv * exhFlutter * m_smoothDiverActive;
+
+            const float scubaL = (inBandL * 0.85f + inLowL * 0.15f) * inhGain
+                                 + (exLowL * 0.45f + exBandL * 0.65f) * exhGain;
+            const float scubaR = (inBandR * 0.85f + inLowR * 0.15f) * inhGain
+                                 + (exLowR * 0.45f + exBandR * 0.65f) * exhGain;
+            uwDryL  += scubaL;
+            uwDryR  += scubaR;
+            fxSendL += scubaL * 0.35f;
+            fxSendR += scubaR * 0.35f;
+        }
+
         // Полифонические пузырьки (спавнятся только под водой)
         if (uwMix > 0.25f) {
             const float bubbleRatePerSec = (1.6f + m_smoothSpeed * 5.5f) * uwMix;
@@ -260,9 +330,6 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
                 spawnBubble(m_smoothSpeed);
             }
         }
-
-        float fxSendL = 0.0f;
-        float fxSendR = 0.0f;
 
         for (auto& b : m_bubbles) {
             if (!b.active) continue;
@@ -598,6 +665,10 @@ void UnderwaterAudioEngine::updateState(float camY, float swimSpeed, int biomeIn
     const float depthFactor = std::clamp((28.0f - camY) / 52.0f, 0.0f, 1.0f);
     const float normSpeed   = std::clamp(swimSpeed / 16.0f, 0.0f, 1.0f);
     m_synthDevice->setParameters(depthFactor, normSpeed, biomeIndex, aboveWater, timeScale);
+}
+
+void UnderwaterAudioEngine::setDiverBreathing(bool active, bool exhaling, float breathPhase) {
+    if (m_synthDevice) m_synthDevice->setDiverBreathing(active, exhaling, breathPhase);
 }
 
 void UnderwaterAudioEngine::toggleMute() {

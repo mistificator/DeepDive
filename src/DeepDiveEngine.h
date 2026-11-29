@@ -61,8 +61,9 @@ struct BiomeVisuals {
 
 class DeepDiveEngine {
 public:
-    static constexpr int MAX_LURE_LIGHTS = 8;
+    static constexpr int MAX_LURE_LIGHTS     = 8;
     static constexpr int MAX_SPRAY_PARTICLES = 384;
+    static constexpr int MAX_DIVER_BUBBLES   = 220;
 
     DeepDiveEngine();
     ~DeepDiveEngine() = default;
@@ -84,6 +85,7 @@ public:
     const std::array<QVector3D, MAX_LURE_LIGHTS>& lurePositions() const { return m_lurePositions; }
     int lureCount() const { return m_lureCount; }
     const std::vector<SprayGpuVertex>& sprayVertices() const { return m_sprayGpuVerts; }
+    const std::vector<Particle>& diverBubbleParticles() const { return m_diverBubbleParticles; }
 
     uint32_t seed() const { return m_seed; }
     float simulationTime() const { return m_time; }
@@ -179,6 +181,18 @@ private:
         bool active = false;
     };
 
+    struct DiverBubble {
+        QVector3D pos;
+        QVector3D vel;
+        float age = 0.0f;
+        float lifetime = 3.2f;
+        float baseSize = 0.05f;
+        float wobblePhase = 0.0f;
+        float wobbleFreq = 5.0f;
+        float wobbleAmp = 0.16f;
+        bool active = false;
+    };
+
     static constexpr int WHALE_COLLIDER_COUNT = 7;
 
     QVector3D controlForward() const;
@@ -189,6 +203,7 @@ private:
     float playerFloorMargin() const;
     float playerSurfaceMargin() const;
     float defaultCameraArmDist() const;
+    bool resolvePlayerEnvironmentCollision(float surfaceMargin);
     void updatePlayerAvatarAndCamera(float realDt, float simDt,
                                      const QVector3D& wishDir,
                                      float moveForward, float moveRight,
@@ -216,6 +231,9 @@ private:
                          int count, float radialSpeed, float upSpeed,
                          float sizeScale, float mistRatio, float gravityScale = 1.0f);
     void updateAirSpray(float simDt);
+
+    void spawnDiverBubble(const QVector3D& origin, const QVector3D& initialVel, float sizeScale);
+    void updateDiverBubbles(float simDt);
 
     // World & simulation state
     WorldData m_world;
@@ -247,6 +265,13 @@ private:
     std::array<AirSprayParticle, MAX_SPRAY_PARTICLES> m_sprayPool{};
     int m_sprayCursor = 0;
     std::vector<SprayGpuVertex> m_sprayGpuVerts;
+
+    // Diver regulator breathing bubbles (emitted in sync with DiverAnimator::isExhaling())
+    std::array<DiverBubble, MAX_DIVER_BUBBLES> m_diverBubbles{};
+    int m_diverBubbleCursor = 0;
+    std::vector<Particle> m_diverBubbleParticles;
+    float m_diverBubbleAccum = 0.0f;
+    bool m_wasDiverExhaling = false;
 
     // Autonomous humpback whale state & multi-sphere collider hull
     std::mt19937 m_rng;

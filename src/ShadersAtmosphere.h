@@ -1128,12 +1128,12 @@ out float vClipped;
 
 void main() {
     gl_Position = uViewProj * vec4(aPos, 1.0);
-    float dist = max(length(uCamPos - aPos), 1.0);
+    float dist = max(length(uCamPos - aPos), 0.45);
     float size = abs(aColorSize.a);
-    gl_PointSize = clamp((size * uViewportHeight * 0.6) / dist, 1.5, 42.0);
+    gl_PointSize = clamp((size * uViewportHeight * 0.6) / dist, 1.5, 44.0);
     vColor = aColorSize.rgb;
     vType = aColorSize.a < 0.0 ? 1.0 : 0.0;
-    vClipped = (aPos.y > uWaterY - 0.35) ? 1.0 : 0.0;
+    vClipped = (aPos.y > uWaterY - 0.12) ? 1.0 : 0.0;
 }
 )";
 
@@ -1150,11 +1150,17 @@ void main() {
     if (r2 > 1.0) discard;
 
     if (vType > 0.5) {
-        float rim = smoothstep(0.45, 0.92, r2) * (1.0 - smoothstep(0.92, 1.0, r2));
-        float hBase = max(0.0, 1.0 - length(uv - vec2(-0.35, -0.35)) * 1.8);
+        float vis = clamp(max(vColor.r, max(vColor.g, vColor.b)) * 1.28, 0.0, 1.0);
+        if (vis <= 0.01) discard;
+        vec3 baseTint = vColor / max(vis, 0.01);
+
+        float core = (1.0 - r2) * 0.16;
+        float rim = smoothstep(0.42, 0.88, r2) * (1.0 - smoothstep(0.88, 1.0, r2));
+        float hBase = max(0.0, 1.0 - length(uv - vec2(-0.32, -0.34)) * 1.75);
         float highlight = hBase * hBase * hBase;
-        float alpha = clamp(rim * 0.75 + highlight * 0.9, 0.05, 0.95);
-        FragColor = vec4(clamp(vColor + vec3(highlight * 0.55), 0.0, 3.0), alpha);
+        float alpha = clamp((core + rim * 0.78 + highlight * 0.94) * vis, 0.0, 0.94);
+        if (alpha <= 0.01) discard;
+        FragColor = vec4(clamp(baseTint + vec3(highlight * 0.62), 0.0, 3.0), alpha);
     } else {
         float oneMinusR2 = clamp(1.0 - r2, 0.0, 1.0);
         float glow = oneMinusR2 * oneMinusR2;
