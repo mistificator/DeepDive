@@ -52,6 +52,13 @@ constexpr const char* CAMERA_MODE_NAMES[6] = {
     "3rd Person (Diver M)",
     "3rd Person (Diver F)"
 };
+
+constexpr const char* THIRD_PERSON_VIEW_NAMES[4] = {
+    "Rear",
+    "Front",
+    "Side",
+    "Far Rear"
+};
 } // namespace
 
 // ============================================================================
@@ -107,6 +114,12 @@ void DeepDiveEngine::setWorld(WorldData&& world, uint32_t seed) {
     m_dynamicFovOffset = 0.0f;
     m_diverYawRate = 0.0f;
 
+    m_thirdPersonView = ThirdPersonView::Rear;
+    m_camOrbitYaw = 0.0f;
+    m_camDistMult = 1.0f;
+    m_camLiftY    = 0.44f;
+    m_camSideOff  = 0.0f;
+
     for (auto& sp : m_sprayPool) sp.active = false;
     m_sprayCursor = 0;
     m_sprayGpuVerts.clear();
@@ -121,7 +134,7 @@ void DeepDiveEngine::setWorld(WorldData&& world, uint32_t seed) {
     m_diverAnimator.reset(activeDiverSkeleton());
 
     m_camArmDist = defaultCameraArmDist();
-    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), false, false);
+    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), 0.0f, 0.0f, false, false);
     refreshLureLights();
 }
 
@@ -178,8 +191,13 @@ void DeepDiveEngine::cycleCameraMode() {
     float unusedImpact = 0.0f;
     resolveFaunaAndPlayerCollisions(unusedImpact);
 
-    m_camArmDist = defaultCameraArmDist();
-    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), false, false);
+    m_camArmDist = defaultCameraArmDist() * m_camDistMult;
+    updatePlayerAvatarAndCamera(0.016f, 0.016f, QVector3D(0.0f, 0.0f, 0.0f), 0.0f, 0.0f, false, false);
+}
+
+void DeepDiveEngine::cycleThirdPersonView() {
+    const int next = (static_cast<int>(m_thirdPersonView) + 1) % 4;
+    m_thirdPersonView = static_cast<ThirdPersonView>(next);
 }
 
 void DeepDiveEngine::summonWhaleNearPlayer() {
@@ -191,7 +209,11 @@ const char* DeepDiveEngine::cameraModeName() const {
     return CAMERA_MODE_NAMES[static_cast<int>(m_cameraMode)];
 }
 
-QVector3D DeepDiveEngine::cameraForward() const {
+const char* DeepDiveEngine::thirdPersonViewName() const {
+    return THIRD_PERSON_VIEW_NAMES[static_cast<int>(m_thirdPersonView)];
+}
+
+QVector3D DeepDiveEngine::controlForward() const {
     return QVector3D(
                std::sin(m_yaw) * std::cos(m_pitch),
                std::sin(m_pitch),
@@ -199,8 +221,22 @@ QVector3D DeepDiveEngine::cameraForward() const {
                ).normalized();
 }
 
-QVector3D DeepDiveEngine::cameraRight() const {
+QVector3D DeepDiveEngine::controlRight() const {
     return QVector3D(std::cos(m_yaw), 0.0f, std::sin(m_yaw)).normalized();
+}
+
+QVector3D DeepDiveEngine::cameraForward() const {
+    const float viewYaw = (m_cameraMode == CameraMode::FirstPerson) ? m_yaw : (m_yaw + m_camOrbitYaw);
+    return QVector3D(
+               std::sin(viewYaw) * std::cos(m_pitch),
+               std::sin(m_pitch),
+               -std::cos(viewYaw) * std::cos(m_pitch)
+               ).normalized();
+}
+
+QVector3D DeepDiveEngine::cameraRight() const {
+    const float viewYaw = (m_cameraMode == CameraMode::FirstPerson) ? m_yaw : (m_yaw + m_camOrbitYaw);
+    return QVector3D(std::cos(viewYaw), 0.0f, std::sin(viewYaw)).normalized();
 }
 
 float DeepDiveEngine::diveDepth() const {
@@ -300,7 +336,7 @@ void DeepDiveEngine::configurePlayerAvatar(bool resetOrientation) {
     m_playerAvatar.vel = m_playerVel;
 
     if (resetOrientation) {
-        const QVector3D fwd = cameraForward();
+        const QVector3D fwd = controlForward();
         const float horiz = std::sqrt(fwd.x() * fwd.x() + fwd.z() * fwd.z());
         const float pitchLim = (m_cameraMode == CameraMode::ThirdPersonBathyscaphe)
                                    ? 0.42f
@@ -396,12 +432,14 @@ bool DeepDiveEngine::isCameraPointClear(const QVector3D& pt, float radius, bool 
 }
 
 void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
-                                                 const QVector3D& wishDir, bool moving, bool sprint) {
+                                                 const QVector3D& wishDir,
+                                                 float moveForward, float moveRight,
+                                                 bool moving, bool sprint) {
     if (m_cameraMode == CameraMode::FirstPerson) {
         m_camPos = m_playerPos;
         m_camArmDist = 0.0f;
         m_headlightPos = m_playerPos;
-        m_headlightDir = cameraForward();
+        m_headlightDir = controlForward();
         return;
     }
 
@@ -411,14 +449,24 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
     const float speed  = m_playerVel.length();
     const float prevAvatarYaw = m_playerAvatar.yaw;
 
+    const QVector3D ctrlFwd = controlForward();
+    const QVector3D avatarFwdXZ(std::sin(m_playerAvatar.yaw), 0.0f, std::cos(m_playerAvatar.yaw));
+
+    // True reverse movement (S key) for scuba divers and bathyscaphe — never flip 180 deg toward camera
+    const bool wantsReverse    = (isDiver || isSub) && !m_isAirborne && (moveForward < -0.05f);
+    const bool coastingReverse = (isDiver || isSub) && !m_isAirborne && !moving
+                                 && (QVector3D::dotProduct(m_playerVel, avatarFwdXZ) < -0.15f);
+
     // Update avatar transform and swim/propeller cycle phase
     m_playerAvatar.pos = m_playerPos;
     m_playerAvatar.vel = m_playerVel;
 
     if (isSub) {
-        // Stern propeller spins continuously at idle and accelerates with thrust & speed
+        // Stern propeller spins forward on normal thrust and backward on reverse
         const float propSpinRate = 3.6f + speed * 2.15f + (moving ? (sprint ? 12.5f : 5.5f) : 0.0f);
-        m_playerAvatar.phase = std::fmod(m_playerAvatar.phase + simDt * propSpinRate, TWO_PI * 16.0f);
+        const float propDir = (wantsReverse || coastingReverse) ? -1.0f : 1.0f;
+        m_playerAvatar.phase = std::fmod(m_playerAvatar.phase + simDt * propSpinRate * propDir + TWO_PI * 16.0f,
+                                         TWO_PI * 16.0f);
     } else if (!isDiver) {
         const float phaseRate = isManta
                                     ? (m_isAirborne ? (0.06f + speed * 0.055f) : (0.10f + speed * 0.085f))
@@ -442,9 +490,12 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
     if (m_isAirborne && speed > 0.5f) {
         // In mid-air, align the fish/manta smoothly along its ballistic arc
         steerDir = m_playerVel / speed;
+    } else if (wantsReverse) {
+        // Keep diver / bathyscaphe facing forward along control heading while backing up
+        steerDir = ctrlFwd;
     } else if (moving && wishDir.lengthSquared() > 1e-4f) {
         steerDir = wishDir.normalized();
-    } else if (speed > 0.65f) {
+    } else if (speed > 0.65f && !coastingReverse) {
         steerDir = m_playerVel / speed;
     }
 
@@ -460,14 +511,20 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
 
         float targetPitch = ProcMath::clamp(
             std::atan2(steerDir.y(), std::max(horiz, 0.25f)), -maxPitch, maxPitch);
+        if (wantsReverse) {
+            targetPitch = ProcMath::clamp(targetPitch * 0.55f, -0.48f, 0.48f);
+        }
+
         float targetBank = m_isAirborne
                                ? ProcMath::clamp(-dYaw * 0.65f + std::sin(m_airborneTime * 2.2f) * (isManta ? 0.10f : 0.18f),
                                                  -maxBank, maxBank)
-                               : ProcMath::clamp(-dYaw * (isSub ? 0.42f : (isDiver ? 0.62f : (isManta ? 0.85f : 1.05f))),
-                                                 -maxBank, maxBank);
+                               : (wantsReverse
+                                      ? ProcMath::clamp(-dYaw * (isSub ? 0.32f : 0.45f) - moveRight * (isSub ? 0.12f : 0.18f),
+                                                        -maxBank, maxBank)
+                                      : ProcMath::clamp(-dYaw * (isSub ? 0.42f : (isDiver ? 0.62f : (isManta ? 0.85f : 1.05f))),
+                                                        -maxBank, maxBank));
 
         if (subAtSurface) {
-            // Subtle buoyant wave pitch & roll when the bathyscaphe cruises at the surface
             const QVector3D waveN = ProcMath::sampleWaterWaveNormal(m_playerPos.x(), m_playerPos.z(), m_time);
             const QVector3D subFwd(std::sin(m_playerAvatar.yaw), 0.0f, std::cos(m_playerAvatar.yaw));
             const QVector3D subRgt(std::cos(m_playerAvatar.yaw), 0.0f, -std::sin(m_playerAvatar.yaw));
@@ -478,7 +535,7 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
         m_playerAvatar.pitch = ProcMath::mix(m_playerAvatar.pitch, targetPitch, k);
         m_playerAvatar.bank  = ProcMath::mix(m_playerAvatar.bank, targetBank, ProcMath::clamp(simDt * 4.5f, 0.0f, 1.0f));
     } else {
-        // Gently level out when hovering so the user can orbit and inspect the avatar
+        // Gently level out when hovering or coasting backward so the user can orbit and inspect
         const float relax = ProcMath::clamp(simDt * (isSub ? 2.6f : 3.0f), 0.0f, 1.0f);
         float restPitch = 0.0f;
         float restBank  = 0.0f;
@@ -492,6 +549,80 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
         m_playerAvatar.pitch = ProcMath::mix(m_playerAvatar.pitch, restPitch, relax);
         m_playerAvatar.bank  = ProcMath::mix(m_playerAvatar.bank,  restBank,  relax);
     }
+
+    // Smoothly interpolate 3rd-person orbit camera parameters (Rear / Front / Side / Far Rear)
+    float targetOrbitYaw = 0.0f;
+    float targetDistMult = 1.0f;
+    float targetLiftY    = isSub ? 1.48f : (isManta ? 1.15f : (isDiver ? 0.44f : 0.45f));
+    float targetSideOff  = isDiver ? 0.22f : 0.0f;
+
+    switch (m_thirdPersonView) {
+    case ThirdPersonView::Rear:
+        targetOrbitYaw = 0.0f;
+        targetDistMult = 1.0f;
+        break;
+    case ThirdPersonView::Front:
+        targetOrbitYaw = PI;
+        targetDistMult = isDiver ? 0.90f : 0.95f;
+        targetLiftY    = isSub ? 0.55f : (isManta ? 0.35f : (isDiver ? 0.08f : 0.16f));
+        targetSideOff  = 0.0f;
+        break;
+    case ThirdPersonView::Side:
+        targetOrbitYaw = 0.5f * PI; // Camera on left side -> avatar swims left-to-right across screen
+        targetDistMult = isDiver ? 1.08f : 1.05f;
+        targetLiftY    = isSub ? 0.65f : (isManta ? 0.45f : (isDiver ? 0.12f : 0.20f));
+        targetSideOff  = 0.0f;
+        break;
+    case ThirdPersonView::FarRear:
+        targetOrbitYaw = 0.0f;
+        targetDistMult = 2.05f;
+        targetLiftY    = isSub ? 2.40f : (isManta ? 1.90f : (isDiver ? 0.78f : 0.85f));
+        targetSideOff  = 0.0f;
+        break;
+    }
+
+    const float viewBlend = 1.0f - std::exp(-8.5f * realDt);
+    m_camOrbitYaw = wrapAngle(m_camOrbitYaw + wrapAngle(targetOrbitYaw - m_camOrbitYaw) * viewBlend);
+    m_camDistMult = ProcMath::mix(m_camDistMult, targetDistMult, viewBlend);
+    m_camLiftY    = ProcMath::mix(m_camLiftY,    targetLiftY,    viewBlend);
+    m_camSideOff  = ProcMath::mix(m_camSideOff,  targetSideOff,  viewBlend);
+
+    // Spring-arm camera positioned around the avatar according to active ThirdPersonView
+    const QVector3D lookFwd = cameraForward();
+    const QVector3D lookRgt = cameraRight();
+    const bool allowCamAboveWater = m_isAirborne || (m_playerPos.y() > waveAtPlayer - (isSub ? 3.2f : 2.4f));
+
+    const float baseDist    = defaultCameraArmDist() * m_camDistMult;
+    const float desiredDist = baseDist + m_bulletTimeFactor * (isManta ? 1.8f : 1.1f);
+    const float minDist     = isSub ? 2.8f : (isManta ? 2.6f : (isDiver ? 1.55f : 1.35f));
+    const float camProbeR   = 0.55f;
+
+    QVector3D anchor = m_playerPos + QVector3D(0.0f, m_camLiftY, 0.0f) + lookRgt * m_camSideOff;
+    if (!allowCamAboveWater) {
+        anchor.setY(std::min(anchor.y(), ProcMath::WATER_SURFACE_Y - 0.65f));
+    }
+
+    constexpr int TRACE_STEPS = 14;
+    float clearDist = desiredDist;
+    for (int i = 1; i <= TRACE_STEPS; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(TRACE_STEPS);
+        const float d = desiredDist * t;
+        const QVector3D probe = anchor - lookFwd * d;
+        if (!isCameraPointClear(probe, camProbeR, allowCamAboveWater)) {
+            clearDist = std::max(minDist, desiredDist * (static_cast<float>(i - 1) / static_cast<float>(TRACE_STEPS)));
+            break;
+        }
+    }
+
+    // Pull in rapidly on obstacles, extend smoothly when space opens up
+    const float armRate = (clearDist < m_camArmDist) ? 18.0f : 6.0f;
+    m_camArmDist = ProcMath::mix(m_camArmDist, clearDist, ProcMath::clamp(realDt * armRate, 0.0f, 1.0f));
+    m_camPos = anchor - lookFwd * m_camArmDist;
+
+    // Final safety clamp for camera against seafloor/cliffs (and water ceiling only when underwater)
+    m_world.collision.resolveSphereCollision(
+        m_camPos, nullptr, 0.45f, 0.35f,
+        allowCamAboveWater ? AIRBORNE_SURFACE_MARGIN : 0.55f);
 
     // Update procedural diver skeleton & head look-at when diver avatar is active
     if (isDiver) {
@@ -508,10 +639,10 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
         animIn.pitch      = m_playerAvatar.pitch;
         animIn.bank       = m_playerAvatar.bank;
         animIn.yawRate    = m_diverYawRate;
-        animIn.sprint     = sprint;
+        animIn.sprint     = sprint && !wantsReverse;
         animIn.isAirborne = m_isAirborne;
 
-        // Contextual Look-At: glance toward a nearby whale or anglerfish, or follow camera gaze when hovering
+        // Contextual Look-At: glance toward nearby whale/angler, or toward front camera / forward gaze when hovering
         const QVector3D diverFwd(std::sin(m_playerAvatar.yaw), 0.0f, std::cos(m_playerAvatar.yaw));
         const QVector3D whaleHead = faunaLocalToWorld(m_whale, QVector3D(0.0f, 0.25f, 2.5f));
         const QVector3D toWhale   = whaleHead - m_playerPos;
@@ -539,9 +670,17 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
                 animIn.hasLookTarget   = true;
                 animIn.lookTargetWorld = bestAnglerPos;
             } else if (!moving && speed < 1.2f) {
-                // Follow player camera gaze while hovering/observing surroundings
-                animIn.hasLookTarget   = true;
-                animIn.lookTargetWorld = m_playerPos + cameraForward() * 14.0f;
+                if (m_thirdPersonView == ThirdPersonView::Front || m_thirdPersonView == ThirdPersonView::Side) {
+                    const QVector3D toCam = m_camPos - m_playerPos;
+                    if (toCam.lengthSquared() > 1.0f
+                        && QVector3D::dotProduct(toCam.normalized(), diverFwd) > 0.25f) {
+                        animIn.hasLookTarget   = true;
+                        animIn.lookTargetWorld = m_camPos;
+                    }
+                } else {
+                    animIn.hasLookTarget   = true;
+                    animIn.lookTargetWorld = m_playerPos + ctrlFwd * 14.0f;
+                }
             }
         }
 
@@ -553,49 +692,11 @@ void DeepDiveEngine::updatePlayerAvatarAndCamera(float realDt, float simDt,
         m_headlightPos = faunaLocalToWorld(m_playerAvatar, QVector3D(0.0f, 0.11f, 1.32f));
         const QVector3D aimPoint = faunaLocalToWorld(m_playerAvatar, QVector3D(0.0f, -0.08f, 6.50f));
         QVector3D aimDir = aimPoint - m_headlightPos;
-        m_headlightDir = (aimDir.lengthSquared() > 1e-5f) ? aimDir.normalized() : cameraForward();
+        m_headlightDir = (aimDir.lengthSquared() > 1e-5f) ? aimDir.normalized() : ctrlFwd;
     } else {
         m_headlightPos = m_playerPos;
-        m_headlightDir = cameraForward();
+        m_headlightDir = ctrlFwd;
     }
-
-    // Spring-arm camera behind and slightly above the avatar (arm responsiveness uses realDt)
-    const QVector3D lookFwd = cameraForward();
-    const bool allowCamAboveWater = m_isAirborne || (m_playerPos.y() > waveAtPlayer - (isSub ? 3.2f : 2.4f));
-
-    const float baseDist    = defaultCameraArmDist();
-    const float desiredDist = baseDist + m_bulletTimeFactor * (isManta ? 1.8f : 1.1f);
-    const float minDist     = isSub ? 2.8f : (isManta ? 2.6f : (isDiver ? 1.55f : 1.35f));
-    const float liftY       = isSub ? 1.48f : (isManta ? 1.15f : (isDiver ? 0.44f : 0.45f));
-    const float sideOffset  = isDiver ? 0.22f : 0.0f;
-    const float camProbeR   = 0.55f;
-
-    QVector3D anchor = m_playerPos + QVector3D(0.0f, liftY, 0.0f) + cameraRight() * sideOffset;
-    if (!allowCamAboveWater) {
-        anchor.setY(std::min(anchor.y(), ProcMath::WATER_SURFACE_Y - 0.65f));
-    }
-
-    constexpr int TRACE_STEPS = 14;
-    float clearDist = desiredDist;
-    for (int i = 1; i <= TRACE_STEPS; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(TRACE_STEPS);
-        const float d = desiredDist * t;
-        const QVector3D probe = anchor - lookFwd * d;
-        if (!isCameraPointClear(probe, camProbeR, allowCamAboveWater)) {
-            clearDist = std::max(minDist, desiredDist * (static_cast<float>(i - 1) / static_cast<float>(TRACE_STEPS)));
-            break;
-        }
-    }
-
-    // Pull in rapidly on obstacles, extend smoothly when space opens up
-    const float armRate = (clearDist < m_camArmDist) ? 18.0f : 5.5f;
-    m_camArmDist = ProcMath::mix(m_camArmDist, clearDist, ProcMath::clamp(realDt * armRate, 0.0f, 1.0f));
-    m_camPos = anchor - lookFwd * m_camArmDist;
-
-    // Final safety clamp for camera against seafloor/cliffs (and water ceiling only when underwater)
-    m_world.collision.resolveSphereCollision(
-        m_camPos, nullptr, 0.45f, 0.35f,
-        allowCamAboveWater ? AIRBORNE_SURFACE_MARGIN : 0.55f);
 }
 
 // ============================================================================
@@ -750,9 +851,9 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     updateWhaleNavigation(simDt, events.whaleCalled);
     refreshWhaleColliders();
 
-    // 4. Integrate player body movement (underwater swimming vs airborne ballistics vs buoyant surface modes)
-    const QVector3D fwd = cameraForward();
-    const QVector3D rgt = cameraRight();
+    // 4. Integrate player body movement relative to control heading (independent of 3rd-person orbit view)
+    const QVector3D fwd = controlForward();
+    const QVector3D rgt = controlRight();
     QVector3D wishDir = fwd * input.moveForward
                         + rgt * input.moveRight
                         + QVector3D(0.0f, input.moveUp, 0.0f);
@@ -767,6 +868,7 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     bool hitEnv = false;
 
     if (!m_isAirborne) {
+        const bool reversing = (isDiver || isSub) && (input.moveForward < -0.05f);
         float accel = 18.0f;
         float drag  = 3.0f;
         if (m_cameraMode == CameraMode::ThirdPersonFish) {
@@ -776,11 +878,11 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
             accel = input.sprint ? 54.0f : 21.0f;
             drag  = 2.35f;
         } else if (isSub) {
-            accel = input.sprint ? 38.0f : 16.0f;
-            drag  = 2.05f;
+            accel = reversing ? 12.0f : (input.sprint ? 38.0f : 16.0f);
+            drag  = reversing ? 2.40f : 2.05f;
         } else if (isDiver) {
-            accel = input.sprint ? 34.0f : 14.5f;
-            drag  = 2.85f;
+            accel = reversing ? 11.5f : (input.sprint ? 34.0f : 14.5f);
+            drag  = reversing ? 3.15f : 2.85f;
         } else {
             accel = input.sprint ? 58.0f : 18.0f;
             drag  = 3.0f;
@@ -803,7 +905,6 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
                         m_playerVel.setY(m_playerVel.y() * std::exp(-8.0f * simDt) - over * 3.0f);
                     }
                 }
-                // Gentle foam wake when cruising along the surface
                 const float horizSpd = std::sqrt(m_playerVel.x() * m_playerVel.x() + m_playerVel.z() * m_playerVel.z());
                 if (horizSpd > (isSub ? 2.8f : 3.2f)) {
                     m_surfaceWakeTimer -= simDt;
@@ -833,13 +934,11 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
                                            && (m_playerPos.y() > waveY - 7.5f)
                                            && (m_playerVel.y() > 3.2f || (wishDir.y() > 0.22f && m_playerVel.length() > 8.0f));
 
-            // Relax water ceiling only when intentionally sprinting upward to breach
             const float activeSurfaceMargin = approachingFastUp ? AIRBORNE_SURFACE_MARGIN : playerSurfaceMargin();
             hitEnv = m_world.collision.resolveSphereCollision(
                 m_playerPos, &m_playerVel,
                 playerCollisionRadius(), playerFloorMargin(), activeSurfaceMargin);
 
-            // Trigger surface breach when crossing the wave surface
             if (approachingFastUp && m_playerPos.y() >= waveY - 0.15f) {
                 m_isAirborne = true;
                 m_airborneTime = 0.0f;
@@ -881,8 +980,9 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
                 m_splashScreenAmount = std::max(m_splashScreenAmount, 0.88f);
                 m_lensWetness = 1.0f;
 
-                const float sprayScale = (m_cameraMode == CameraMode::ThirdPersonManta) ? 1.35f
-                                                                                        : (m_cameraMode == CameraMode::ThirdPersonFish ? 0.85f : 1.05f);
+                const float sprayScale = (m_cameraMode == CameraMode::ThirdPersonManta)
+                                             ? 1.35f
+                                             : (m_cameraMode == CameraMode::ThirdPersonFish ? 0.85f : 1.05f);
                 const QVector3D breachOrigin(m_playerPos.x(), waveY + 0.25f, m_playerPos.z());
                 spawnSprayBurst(breachOrigin, m_playerVel * 0.42f, 92, 5.4f * sprayScale, 10.5f, sprayScale, 0.44f);
             }
@@ -970,7 +1070,7 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     m_wasPlayerColliding = m_playerColliding;
 
     // 6. Sync third-person avatar orientation, diver skeleton, bathyscaphe headlights & camera position
-    updatePlayerAvatarAndCamera(realDt, simDt, wishDir, isMoving, input.sprint);
+    updatePlayerAvatarAndCamera(realDt, simDt, wishDir, input.moveForward, input.moveRight, isMoving, input.sprint);
 
     // 7. Track camera's own crossing of the ocean surface
     m_camWaterHeight = ProcMath::sampleWaterWaveHeight(m_camPos.x(), m_camPos.z(), m_time);
@@ -998,7 +1098,7 @@ EngineStepEvents DeepDiveEngine::update(float realDt, const EngineInput& input) 
     float targetFovOffset = 0.0f;
     if (m_isAirborne) {
         targetFovOffset = 2.5f - m_bulletTimeFactor * 5.5f;
-    } else if (input.sprint && isMoving) {
+    } else if (input.sprint && isMoving && !(input.moveForward < -0.05f && (isDiver || isSub))) {
         targetFovOffset = isSub ? 2.6f : (isDiver ? 3.2f : 4.5f);
     }
     m_dynamicFovOffset = ProcMath::mix(m_dynamicFovOffset, targetFovOffset, ProcMath::clamp(realDt * 5.0f, 0.0f, 1.0f));

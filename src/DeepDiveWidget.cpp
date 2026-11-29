@@ -37,6 +37,7 @@ int mapSet1ScanCodeToQtKey(quint32 sc) {
     case 0x11: return Qt::Key_W;
     case 0x13: return Qt::Key_R;
     case 0x14: return Qt::Key_T;
+    case 0x15: return Qt::Key_Y;
     case 0x19: return Qt::Key_P;
     case 0x1E: return Qt::Key_A;
     case 0x1F: return Qt::Key_S;
@@ -99,6 +100,7 @@ int resolvePhysicalKey(const QKeyEvent* event) {
     case 0x0D: return Qt::Key_W;         // kVK_ANSI_W
     case 0x0F: return Qt::Key_R;         // kVK_ANSI_R
     case 0x11: return Qt::Key_T;         // kVK_ANSI_T
+    case 0x10: return Qt::Key_Y;         // kVK_ANSI_Y
     case 0x23: return Qt::Key_P;         // kVK_ANSI_P
     case 0x00: return Qt::Key_A;         // kVK_ANSI_A
     case 0x01: return Qt::Key_S;         // kVK_ANSI_S
@@ -246,9 +248,13 @@ void DeepDiveWidget::updateHudOverlay() {
                                    ? QString("Alt: +%1m").arg(qRound(std::max(0.0f, m_engine->surfaceAltitude())))
                                    : QString("Depth: %1m").arg(qRound(m_engine->diveDepth()));
 
+    const QString viewTag = m_engine->hasPlayerAvatar()
+                                ? QString(" [%1]").arg(m_engine->thirdPersonViewName())
+                                : QString();
     const QString lightsTag = (m_engine->cameraMode() == CameraMode::ThirdPersonBathyscaphe)
                                   ? (m_engine->isHeadlightEnabled() ? QString(" [Lights: ON]") : QString(" [Lights: OFF]"))
                                   : QString();
+    const QString camExtraTag = viewTag + lightsTag;
 
     QString statusTag;
     if (m_engine->bulletTimeFactor() > 0.15f) {
@@ -262,7 +268,7 @@ void DeepDiveWidget::updateHudOverlay() {
     const QString hud = QString(
                             "GPU: %1 | GL %2.%3 | %4x MSAA | Tess: %5 | Shadows: %6 | PostFX: %7 | Audio: %8 | Pad: %9 | FPS: %10\n"
                             "Chunks: %11/%12 (LOD0:%13 LOD1:%14 LOD2:%15 LOD3:%16) | Props: %17 | Tris: %18k | Fish: %19+%20 | Mantas: %21+%22 | Anglers: %23 | Gulls: %24 | Crabs: %25\n"
-                            "Cam: %26%27 | %28 | R: %29m %30 | Seed: %31 | Biome: %32 | [C/L3] Cam [H] Lights [`] HUD [F/R3] Wire [T] Tess [B] Biome [K] Whale [Alt+Enter] FS"
+                            "Cam: %26%27 | %28 | R: %29m %30 | Seed: %31 | Biome: %32 | [C/L3] Cam [Y] View [H] Lights [`] HUD [F/R3] Wire [T] Tess [B] Biome [K] Whale [Alt+Enter] FS"
                             )
                             .arg(m_render->glRendererInfo())
                             .arg(m_render->glMajorVersion())
@@ -290,7 +296,7 @@ void DeepDiveWidget::updateHudOverlay() {
                             .arg(st.visibleSeagulls)
                             .arg(st.visibleCrabs)
                             .arg(m_engine->cameraModeName())
-                            .arg(lightsTag)
+                            .arg(camExtraTag)
                             .arg(depthOrAlt)
                             .arg(qRound(m_engine->radialDistance()))
                             .arg(statusTag)
@@ -848,6 +854,11 @@ void DeepDiveWidget::keyPressEvent(QKeyEvent* event) {
     if (key == Qt::Key_C) {
         m_engine->cycleCameraMode();
         m_lastHudUpdateNs = 0;
+    } else if (key == Qt::Key_Y) {
+        if (m_engine->hasPlayerAvatar()) {
+            m_engine->cycleThirdPersonView();
+            m_lastHudUpdateNs = 0;
+        }
     } else if (key == Qt::Key_H) {
         m_engine->toggleHeadlight();
         m_lastHudUpdateNs = 0;

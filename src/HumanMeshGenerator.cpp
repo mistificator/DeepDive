@@ -61,8 +61,32 @@ inline QVector3D baseSkinColor(DiverGender gender) {
     : QVector3D(0.79f, 0.62f, 0.51f);
 }
 
+// Smooth symmetric 3-bone blend at pelvis/gusset transitioning cleanly to single-leg skinning below ySplit
+// ownSide: +1 = Left leg tube, -1 = Right leg tube, 0 = torso / crotch gusset
+inline void assignPelvisLegsWeights(DiverVertex& v, float x, float y, float ySplit, int ownSide) {
+    const float yRamp      = smoothstepf(-0.02f, -0.24f, y);
+    const float crossBlend = (ownSide == 0) ? 1.0f : smoothstepf(ySplit - 0.045f, ySplit - 0.005f, y);
+    const float midDamp    = lerpf(1.0f, lerpf(0.38f, 1.0f, smoothstepf(0.0f, 0.042f, std::abs(x))), crossBlend);
+    const float wTotal     = clampf(yRamp * midDamp, 0.0f, 1.0f);
+
+    float shareL = (ownSide > 0) ? 1.0f : ((ownSide < 0) ? 0.0f : (x >= 0.0f ? 1.0f : 0.0f));
+    if (crossBlend > 1e-4f) {
+        const float symShareL = 0.5f * (1.0f + clampf(x / 0.030f, -1.0f, 1.0f));
+        shareL = lerpf(shareL, symShareL, crossBlend);
+    }
+
+    const float wL = wTotal * shareL;
+    const float wR = wTotal * (1.0f - shareL);
+    const float wP = std::max(0.0f, 1.0f - wTotal);
+
+    v.boneIds[0] = BONE_PELVIS;  v.boneWeights[0] = wP;
+    v.boneIds[1] = BONE_THIGH_L; v.boneWeights[1] = wL;
+    v.boneIds[2] = BONE_THIGH_R; v.boneWeights[2] = wR;
+    v.boneIds[3] = 0;            v.boneWeights[3] = 0.0f;
+}
+
 // ============================================================================
-// UNIFIED WELDED TORSO + PELVIS + CROTCH + BOTH LEGS MESH
+// PINCH-FREE QUAD-TOPOLOGY TORSO + PELVIS + TAUT CROTCH GUSSET + ATHLETIC LEGS
 // ============================================================================
 
 void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32_t>& inds,
@@ -73,48 +97,52 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
     const bool isFemale  = (p.gender == DiverGender::Female);
     const bool isWetsuit = (style == HumanBodyStyle::WetsuitDraped);
     const float s        = p.heightScale;
-    const float ySplit   = isFemale ? -0.135f : -0.115f;
+    const float ySplit   = isWetsuit
+                             ? (isFemale ? -0.136f : -0.120f)
+                             : (isFemale ? -0.130f : -0.116f);
 
     const QVector3D bodyCol = isWetsuit ? p.accentColor : baseSkinColor(p.gender);
     const float     bodyMat = isWetsuit ? DIVER_MAT_NEOPRENE : DIVER_MAT_SKIN;
 
     constexpr int TORSO_RINGS = 56;
-    constexpr int TORSO_SEGS  = 64; // c=0(+X L), 16(+Z F), 32(-X R), 48(-Z B)
-    constexpr int LEG_RINGS   = 28;
-    constexpr int LEG_SEGS    = 40;
+    constexpr int TORSO_SEGS  = 64;
+    constexpr int LEG_RINGS   = 30;
+    constexpr int LEG_SEGS    = 36;
+    constexpr int ARCH_COLS   = 4;
 
-    static constexpr std::array<Knot, 9> kFemaleLegRxOut = {{
-        {0.00f, 0.106f}, {0.10f, 0.104f}, {0.25f, 0.092f}, {0.42f, 0.068f},
-        {0.50f, 0.060f}, {0.64f, 0.062f}, {0.80f, 0.047f}, {0.93f, 0.036f}, {1.00f, 0.037f}
+    // 11-knot athletic leg cross-sections aligned exactly to knee bone (tLeg ≈ 0.44..0.45) and calf peak (0.65..0.66)
+    static constexpr std::array<Knot, 11> kFemaleLegRxOut = {{
+        {0.00f, 0.106f}, {0.08f, 0.104f}, {0.18f, 0.095f}, {0.30f, 0.079f}, {0.40f, 0.064f},
+        {0.45f, 0.059f}, {0.54f, 0.056f}, {0.65f, 0.062f}, {0.79f, 0.046f}, {0.92f, 0.036f}, {1.00f, 0.037f}
     }};
-    static constexpr std::array<Knot, 9> kFemaleLegRxIn = {{
-        {0.00f, 0.092f}, {0.10f, 0.086f}, {0.25f, 0.078f}, {0.42f, 0.060f},
-        {0.50f, 0.056f}, {0.64f, 0.058f}, {0.80f, 0.044f}, {0.93f, 0.035f}, {1.00f, 0.036f}
+    static constexpr std::array<Knot, 11> kFemaleLegRxIn = {{
+        {0.00f, 0.083f}, {0.08f, 0.082f}, {0.18f, 0.074f}, {0.30f, 0.062f}, {0.40f, 0.056f},
+        {0.45f, 0.055f}, {0.54f, 0.050f}, {0.65f, 0.058f}, {0.79f, 0.042f}, {0.92f, 0.034f}, {1.00f, 0.035f}
     }};
-    static constexpr std::array<Knot, 9> kFemaleLegRzFront = {{
-        {0.00f, 0.096f}, {0.10f, 0.100f}, {0.25f, 0.092f}, {0.42f, 0.070f},
-        {0.50f, 0.064f}, {0.64f, 0.058f}, {0.80f, 0.046f}, {0.93f, 0.039f}, {1.00f, 0.041f}
+    static constexpr std::array<Knot, 11> kFemaleLegRzFront = {{
+        {0.00f, 0.095f}, {0.08f, 0.102f}, {0.18f, 0.098f}, {0.30f, 0.084f}, {0.40f, 0.070f},
+        {0.45f, 0.065f}, {0.54f, 0.058f}, {0.65f, 0.056f}, {0.79f, 0.046f}, {0.92f, 0.039f}, {1.00f, 0.041f}
     }};
-    static constexpr std::array<Knot, 9> kFemaleLegRzBack = {{
-        {0.00f, 0.126f}, {0.10f, 0.115f}, {0.24f, 0.098f}, {0.42f, 0.068f},
-        {0.50f, 0.060f}, {0.64f, 0.070f}, {0.80f, 0.052f}, {0.93f, 0.042f}, {1.00f, 0.043f}
+    static constexpr std::array<Knot, 11> kFemaleLegRzBack = {{
+        {0.00f, 0.122f}, {0.08f, 0.115f}, {0.18f, 0.104f}, {0.30f, 0.086f}, {0.40f, 0.066f},
+        {0.45f, 0.059f}, {0.54f, 0.058f}, {0.65f, 0.072f}, {0.79f, 0.052f}, {0.92f, 0.042f}, {1.00f, 0.043f}
     }};
 
-    static constexpr std::array<Knot, 9> kMaleLegRxOut = {{
-        {0.00f, 0.090f}, {0.10f, 0.095f}, {0.25f, 0.090f}, {0.42f, 0.070f},
-        {0.50f, 0.063f}, {0.64f, 0.066f}, {0.80f, 0.050f}, {0.93f, 0.040f}, {1.00f, 0.041f}
+    static constexpr std::array<Knot, 11> kMaleLegRxOut = {{
+        {0.00f, 0.090f}, {0.09f, 0.097f}, {0.20f, 0.094f}, {0.32f, 0.080f}, {0.41f, 0.067f},
+        {0.45f, 0.063f}, {0.54f, 0.061f}, {0.66f, 0.067f}, {0.79f, 0.051f}, {0.92f, 0.040f}, {1.00f, 0.041f}
     }};
-    static constexpr std::array<Knot, 9> kMaleLegRxIn = {{
-        {0.00f, 0.082f}, {0.10f, 0.086f}, {0.25f, 0.082f}, {0.42f, 0.066f},
-        {0.50f, 0.060f}, {0.64f, 0.064f}, {0.80f, 0.048f}, {0.93f, 0.039f}, {1.00f, 0.040f}
+    static constexpr std::array<Knot, 11> kMaleLegRxIn = {{
+        {0.00f, 0.076f}, {0.09f, 0.076f}, {0.20f, 0.071f}, {0.32f, 0.062f}, {0.41f, 0.059f},
+        {0.45f, 0.059f}, {0.54f, 0.054f}, {0.66f, 0.062f}, {0.79f, 0.047f}, {0.92f, 0.038f}, {1.00f, 0.039f}
     }};
-    static constexpr std::array<Knot, 9> kMaleLegRzFront = {{
-        {0.00f, 0.095f}, {0.10f, 0.100f}, {0.25f, 0.095f}, {0.42f, 0.073f},
-        {0.50f, 0.066f}, {0.64f, 0.062f}, {0.80f, 0.050f}, {0.93f, 0.044f}, {1.00f, 0.046f}
+    static constexpr std::array<Knot, 11> kMaleLegRzFront = {{
+        {0.00f, 0.095f}, {0.09f, 0.102f}, {0.20f, 0.098f}, {0.32f, 0.085f}, {0.41f, 0.072f},
+        {0.45f, 0.067f}, {0.54f, 0.062f}, {0.66f, 0.060f}, {0.79f, 0.050f}, {0.92f, 0.044f}, {1.00f, 0.046f}
     }};
-    static constexpr std::array<Knot, 9> kMaleLegRzBack = {{
-        {0.00f, 0.106f}, {0.10f, 0.102f}, {0.25f, 0.094f}, {0.42f, 0.070f},
-        {0.50f, 0.062f}, {0.64f, 0.072f}, {0.80f, 0.054f}, {0.93f, 0.046f}, {1.00f, 0.047f}
+    static constexpr std::array<Knot, 11> kMaleLegRzBack = {{
+        {0.00f, 0.106f}, {0.09f, 0.103f}, {0.20f, 0.096f}, {0.32f, 0.082f}, {0.41f, 0.066f},
+        {0.45f, 0.061f}, {0.54f, 0.061f}, {0.66f, 0.074f}, {0.79f, 0.054f}, {0.92f, 0.046f}, {1.00f, 0.047f}
     }};
 
     const float hipXAbs   = std::abs(sk.bindPos[BONE_THIGH_L].x() / s);
@@ -128,15 +156,19 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
         const float ca   = std::cos(phi);
         const float sa   = std::sin(phi);
 
+        // Natural anatomical Q-angle femur convergence right from the hip down to the knee
         float cxAbs = hipXAbs;
         if (y >= -0.48f) {
-            cxAbs = lerpf(hipXAbs, kneeXAbs, smoothstepf(ySplit, -0.48f, y));
+            const float uF = clampf((ySplit - y) / std::max(0.05f, ySplit - (-0.48f)), 0.0f, 1.0f);
+            const float fCurve = uF * (1.35f - 0.35f * uF);
+            cxAbs = lerpf(hipXAbs, kneeXAbs, fCurve);
         } else {
             cxAbs = lerpf(kneeXAbs, ankleXAbs, smoothstepf(-0.48f, -0.90f, y));
         }
+
         const float cz = -0.012f * (1.0f - smoothstepf(0.0f, 0.24f, tLeg))
-                         + 0.010f * std::exp(-std::pow((tLeg - 0.48f) / 0.14f, 2.0f))
-                         - 0.012f * std::exp(-std::pow((tLeg - 0.66f) / 0.11f, 2.0f));
+                         + 0.010f * std::exp(-std::pow((tLeg - 0.44f) / 0.13f, 2.0f))
+                         - 0.012f * std::exp(-std::pow((tLeg - 0.65f) / 0.11f, 2.0f));
 
         const float rxOut = isFemale ? evalCurve(kFemaleLegRxOut, tLeg)   : evalCurve(kMaleLegRxOut, tLeg);
         const float rxIn  = isFemale ? evalCurve(kFemaleLegRxIn, tLeg)    : evalCurve(kMaleLegRxIn, tLeg);
@@ -149,55 +181,74 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
         const float rz = lerpf(rzB, rzF, isFront);
 
         const float kneeCap = (sa > 0.35f)
-                                  ? (std::exp(-std::pow((tLeg - 0.49f) / 0.055f, 2.0f)) * sa * 0.007f)
+                                  ? (std::exp(-std::pow((tLeg - 0.445f) / 0.052f, 2.0f)) * sa * 0.007f)
                                   : 0.0f;
 
         return QVector3D(side * cxAbs + ca * rx, y, cz + sa * rz + kneeCap);
     };
 
-    const float zFrontMid = isFemale ?  0.074f :  0.070f;
-    const float zBackMid  = isFemale ? -0.104f : -0.088f;
-
-    auto evalSplitTorsoRing = [&](int c) -> QVector3D {
-        c = ((c % TORSO_SEGS) + TORSO_SEGS) % TORSO_SEGS;
-        int sideIdx = 0;
-        int j = 0;
-        if (c <= 16) {
-            sideIdx = 0; j = c;
-        } else if (c < 48) {
-            sideIdx = 1; j = c - 12;
-        } else {
-            sideIdx = 0; j = c - 24;
-        }
-        QVector3D pt = evalLegPure(sideIdx, 0.0f, j);
-
-        const int dFront = std::abs(c - 16);
-        if (dFront <= 4) {
-            const float pull = std::pow(1.0f - static_cast<float>(dFront) / 4.0f, 1.55f);
-            pt.setX(lerpf(pt.x(), 0.0f, pull));
-            pt.setZ(lerpf(pt.z(), zFrontMid, pull * 0.65f));
-        }
-        const int dBack = std::abs(c - 48);
-        if (dBack <= 4) {
-            const float pull = std::pow(1.0f - static_cast<float>(dBack) / 4.0f, 1.55f);
-            pt.setX(lerpf(pt.x(), 0.0f, pull));
-            pt.setZ(lerpf(pt.z(), zBackMid, pull * 0.68f));
-        }
-        return pt;
-    };
+    // Pinch-free split ring matched to hipX - rxIn(0): 1.5 cm half-width female, 1.3 cm male
+    const float zFrontEdge   = isFemale ?  0.072f :  0.070f;
+    const float zFrontMid    = isFemale ?  0.075f :  0.073f;
+    const float zBackEdge    = isWetsuit ? (isFemale ? -0.118f : -0.102f) : (isFemale ? -0.108f : -0.094f);
+    const float zBackMid     = isWetsuit ? (isFemale ? -0.115f : -0.100f) : (isFemale ? -0.104f : -0.091f);
+    const float archInnerX   = isFemale ? 0.015f : 0.013f;
+    const float slingDropAmp = isWetsuit ? (isFemale ? 0.013f : 0.012f) : (isFemale ? 0.018f : 0.016f);
+    const float archCrownUp  = isWetsuit ? 0.002f : 0.003f;
 
     std::array<QVector3D, TORSO_SEGS> splitRingPos{};
+
     for (int c = 0; c < TORSO_SEGS; ++c) {
-        splitRingPos[c] = evalSplitTorsoRing(c);
+        if (c <= 14) {
+            splitRingPos[c] = evalLegPure(0, 0.0f, c);
+        } else if (c >= 50) {
+            splitRingPos[c] = evalLegPure(0, 0.0f, c - 28);
+        } else if (c >= 18 && c <= 46) {
+            splitRingPos[c] = evalLegPure(1, 0.0f, c - 14);
+        }
     }
 
-    auto evalTorsoPos = [&](float y, int c) -> QVector3D {
+    auto smoothCornerZ = [&](int cIdx, float targetZ, float weight) {
+        splitRingPos[cIdx].setZ(lerpf(splitRingPos[cIdx].z(), targetZ, weight));
+    };
+    smoothCornerZ(14, zFrontEdge, 1.00f);
+    smoothCornerZ(13, zFrontEdge + 0.005f, 0.55f);
+    smoothCornerZ(12, zFrontEdge + 0.009f, 0.22f);
+    smoothCornerZ(18, zFrontEdge, 1.00f);
+    smoothCornerZ(19, zFrontEdge + 0.005f, 0.55f);
+    smoothCornerZ(20, zFrontEdge + 0.009f, 0.22f);
+
+    smoothCornerZ(50, zBackEdge, 1.00f);
+    smoothCornerZ(51, zBackEdge - 0.006f, 0.62f);
+    smoothCornerZ(52, zBackEdge - 0.009f, 0.28f);
+    smoothCornerZ(46, zBackEdge, 1.00f);
+    smoothCornerZ(45, zBackEdge - 0.006f, 0.62f);
+    smoothCornerZ(44, zBackEdge - 0.009f, 0.28f);
+
+    for (int m = 1; m < ARCH_COLS; ++m) {
+        const float u = static_cast<float>(m) / static_cast<float>(ARCH_COLS);
+        const float v = 1.0f - 2.0f * u;
+        const float x = lerpf(splitRingPos[14].x(), splitRingPos[18].x(), u);
+        const float z = lerpf(zFrontMid, zFrontEdge, v * v);
+        splitRingPos[14 + m] = QVector3D(x, ySplit, z);
+    }
+
+    for (int m = 1; m < ARCH_COLS; ++m) {
+        const float u = static_cast<float>(m) / static_cast<float>(ARCH_COLS);
+        const float v = 1.0f - 2.0f * u;
+        const float x = lerpf(splitRingPos[50].x(), splitRingPos[46].x(), u);
+        const float z = lerpf(zBackMid, zBackEdge, v * v);
+        splitRingPos[50 - m] = QVector3D(x, ySplit, z);
+    }
+
+    auto evalTorsoPos = [&](float t, int c) -> QVector3D {
+        const QVector3D& sp = splitRingPos[c];
+        const float y   = lerpf(0.670f, sp.y(), t);
         const float ang = (kTwoPi * static_cast<float>(c)) / static_cast<float>(TORSO_SEGS);
         QVector3D pt = evalTorsoBaseSurface(p, y, ang, style);
 
-        const float morph = smoothstepf(isFemale ? -0.055f : -0.045f, ySplit, y);
+        const float morph = smoothstepf(0.84f, 1.0f, t);
         if (morph > 0.0001f) {
-            const QVector3D& sp = splitRingPos[c];
             pt.setX(lerpf(pt.x(), sp.x(), morph));
             pt.setZ(lerpf(pt.z(), sp.z(), morph));
         }
@@ -206,7 +257,9 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
 
     const uint32_t bodyVertStart = static_cast<uint32_t>(verts.size());
     std::vector<uint32_t> bodyTris;
-    bodyTris.reserve(40000);
+    bodyTris.reserve(44000);
+    std::vector<int8_t> vertSideTag; // 0 = torso/gusset, +1 = Left leg, -1 = Right leg
+    vertSideTag.reserve(8000);
 
     const uint32_t torsoBase = static_cast<uint32_t>(verts.size());
     auto torsoIdx = [&](int r, int c) -> uint32_t {
@@ -215,23 +268,27 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
 
     for (int r = 0; r <= TORSO_RINGS; ++r) {
         const float t = static_cast<float>(r) / static_cast<float>(TORSO_RINGS);
-        const float y = lerpf(0.670f, ySplit, t);
-
         for (int c = 0; c < TORSO_SEGS; ++c) {
-            const QVector3D ptU = (r == TORSO_RINGS) ? splitRingPos[c] : evalTorsoPos(y, c);
+            const QVector3D ptU = (r == TORSO_RINGS) ? splitRingPos[c] : evalTorsoPos(t, c);
 
             uint8_t b0 = 0, b1 = 0, b2 = 0;
             float w0 = 1.0f, w1 = 0.0f, w2 = 0.0f;
             computeTorsoSkinWeights(p, ptU, b0, w0, b1, w1, b2, w2);
 
-            verts.push_back(makeVertex4(ptU * s, QVector3D(0.0f, 1.0f, 0.0f),
-                                        bodyCol, bodyMat, b0, w0, b1, w1, b2, w2));
+            DiverVertex v = makeVertex4(ptU * s, QVector3D(0.0f, 1.0f, 0.0f),
+                                        bodyCol, bodyMat, b0, w0, b1, w1, b2, w2);
+            if (ptU.y() <= -0.02f) {
+                assignPelvisLegsWeights(v, ptU.x(), ptU.y(), ySplit, 0);
+            }
+            verts.push_back(v);
+            vertSideTag.push_back(0);
         }
     }
 
     const uint32_t neckCapIdx = static_cast<uint32_t>(verts.size());
     verts.push_back(makeVertex4(QVector3D(0.0f, 0.676f, 0.018f) * s, QVector3D(0.0f, 1.0f, 0.0f),
                                 bodyCol, bodyMat, BONE_HEAD, 1.0f));
+    vertSideTag.push_back(0);
     for (int c = 0; c < TORSO_SEGS; ++c) {
         const int cNext = (c + 1) % TORSO_SEGS;
         bodyTris.insert(bodyTris.end(), {neckCapIdx, torsoIdx(0, cNext), torsoIdx(0, c)});
@@ -252,9 +309,13 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
 
     for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
         const float side     = (sideIdx == 0) ? 1.0f : -1.0f;
+        const int   sideSign = (sideIdx == 0) ? 1 : -1;
         const uint8_t bThigh = static_cast<uint8_t>((sideIdx == 0) ? BONE_THIGH_L : BONE_THIGH_R);
         const uint8_t bShin  = static_cast<uint8_t>((sideIdx == 0) ? BONE_SHIN_L  : BONE_SHIN_R);
         const uint8_t bFoot  = static_cast<uint8_t>((sideIdx == 0) ? BONE_FOOT_L  : BONE_FOOT_R);
+
+        const QVector3D& pCornerFront = (sideIdx == 0) ? splitRingPos[14] : splitRingPos[18];
+        const QVector3D& pCornerBack  = (sideIdx == 0) ? splitRingPos[50] : splitRingPos[46];
 
         std::vector<std::array<uint32_t, LEG_SEGS>> legRing(LEG_RINGS + 1);
         std::array<QVector3D, LEG_SEGS> delta0{};
@@ -265,36 +326,38 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
             int innerK = -1;
 
             if (sideIdx == 0) {
-                if (j <= 16) {
+                if (j <= 14) {
                     isWelded = true; weldedIdx = torsoIdx(TORSO_RINGS, j);
-                } else if (j >= 24) {
-                    isWelded = true; weldedIdx = torsoIdx(TORSO_RINGS, j + 24);
+                } else if (j >= 22) {
+                    isWelded = true; weldedIdx = torsoIdx(TORSO_RINGS, j + 28);
                 } else {
-                    innerK = j - 16;
+                    innerK = j - 14; // 1..7
                 }
             } else {
-                if (j >= 4 && j <= 36) {
-                    isWelded = true; weldedIdx = torsoIdx(TORSO_RINGS, j + 12);
+                if (j >= 4 && j <= 32) {
+                    isWelded = true; weldedIdx = torsoIdx(TORSO_RINGS, j + 14);
                 } else {
-                    innerK = (4 - j + LEG_SEGS) % LEG_SEGS;
+                    innerK = (4 - j + LEG_SEGS) % LEG_SEGS; // 1..7
                 }
             }
 
             if (isWelded) {
                 legRing[0][j] = weldedIdx;
             } else {
-                const float u = static_cast<float>(innerK) / 8.0f;
-                const float arch = std::sin(u * kPi);
-                const float xC = side * (isFemale ? 0.015f : 0.014f) * arch;
-                const float yC = ySplit - 0.016f * arch;
-                const float zC = lerpf(zFrontMid, zBackMid, u);
+                const float u     = static_cast<float>(innerK) / 8.0f;
+                const float uArch = std::sin(u * kPi);
+                const float xLin  = lerpf(pCornerFront.x(), pCornerBack.x(), u);
+                const float xC    = lerpf(xLin, side * archInnerX, uArch);
+                const float yC    = ySplit - slingDropAmp * uArch;
+                const float zC    = lerpf(pCornerFront.z(), pCornerBack.z(), u);
                 const QVector3D ptU(xC, yC, zC);
 
-                const float thW = computePelvisThighWeight(xC, yC);
+                DiverVertex v = makeVertex4(ptU * s, QVector3D(-side, -0.5f, 0.0f),
+                                            bodyCol, bodyMat, BONE_PELVIS, 1.0f);
+                assignPelvisLegsWeights(v, xC, yC, ySplit, 0);
                 legRing[0][j] = static_cast<uint32_t>(verts.size());
-                verts.push_back(makeVertex4(ptU * s, QVector3D(0.0f, -1.0f, 0.0f),
-                                            bodyCol, bodyMat,
-                                            BONE_PELVIS, 1.0f - thW, bThigh, thW));
+                verts.push_back(v);
+                vertSideTag.push_back(0);
             }
 
             const QVector3D actualU = verts[legRing[0][j]].pos / s;
@@ -303,39 +366,37 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
 
         for (int k = 0; k <= 8; ++k) {
             if (sideIdx == 0) {
-                crotchLeft[k] = legRing[0][16 + k];
+                crotchLeft[k] = legRing[0][14 + k];
             } else {
                 crotchRight[k] = legRing[0][(4 - k + LEG_SEGS) % LEG_SEGS];
             }
         }
 
         for (int r = 1; r <= LEG_RINGS; ++r) {
-            const float tLeg = static_cast<float>(r) / static_cast<float>(LEG_RINGS);
-            const float decay = std::pow(1.0f - smoothstepf(0.0f, 0.22f, tLeg), 1.55f);
+            const float tLeg  = static_cast<float>(r) / static_cast<float>(LEG_RINGS);
+            const float decay = std::pow(1.0f - smoothstepf(0.0f, 0.20f, tLeg), 1.55f);
 
             for (int j = 0; j < LEG_SEGS; ++j) {
                 const QVector3D ptU = evalLegPure(sideIdx, tLeg, j) + delta0[j] * decay;
                 const float y = ptU.y();
 
-                uint8_t b0 = bThigh, b1 = bThigh;
-                float w0 = 1.0f, w1 = 0.0f;
-                if (y > -0.26f) {
-                    const float wt = computePelvisThighWeight(ptU.x(), y);
-                    b0 = BONE_PELVIS; w0 = 1.0f - wt;
-                    b1 = bThigh;      w1 = wt;
+                DiverVertex v = makeVertex4(ptU * s, QVector3D(side, 0.0f, 0.0f),
+                                            bodyCol, bodyMat, bThigh, 1.0f);
+                if (y > -0.25f) {
+                    assignPelvisLegsWeights(v, ptU.x(), y, ySplit, sideSign);
                 } else if (y > -0.56f) {
                     const float ws = smoothstepf(-0.40f, -0.56f, y);
-                    b0 = bThigh; w0 = 1.0f - ws;
-                    b1 = bShin;  w1 = ws;
+                    v = makeVertex4(ptU * s, QVector3D(side, 0.0f, 0.0f),
+                                    bodyCol, bodyMat, bThigh, 1.0f - ws, bShin, ws);
                 } else {
                     const float wf = smoothstepf(-0.83f, -0.92f, y);
-                    b0 = bShin; w0 = 1.0f - wf;
-                    b1 = bFoot; w1 = wf;
+                    v = makeVertex4(ptU * s, QVector3D(side, 0.0f, 0.0f),
+                                    bodyCol, bodyMat, bShin, 1.0f - wf, bFoot, wf);
                 }
 
                 legRing[r][j] = static_cast<uint32_t>(verts.size());
-                verts.push_back(makeVertex4(ptU * s, QVector3D(side, 0.0f, 0.0f),
-                                            bodyCol, bodyMat, b0, w0, b1, w1));
+                verts.push_back(v);
+                vertSideTag.push_back(static_cast<int8_t>(sideSign));
             }
         }
 
@@ -354,20 +415,59 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
         verts.push_back(makeVertex4(QVector3D(side * ankleXAbs, -0.935f, 0.0f) * s,
                                     QVector3D(0.0f, -1.0f, 0.0f),
                                     bodyCol, bodyMat, bFoot, 1.0f));
+        vertSideTag.push_back(static_cast<int8_t>(sideSign));
         for (int j = 0; j < LEG_SEGS; ++j) {
             const int jNext = (j + 1) % LEG_SEGS;
             bodyTris.insert(bodyTris.end(), {botCapIdx, legRing[LEG_RINGS][j], legRing[LEG_RINGS][jNext]});
         }
     }
 
-    bodyTris.insert(bodyTris.end(), {crotchLeft[0], crotchRight[1], crotchLeft[1]});
-    for (int k = 1; k <= 6; ++k) {
-        bodyTris.insert(bodyTris.end(), {crotchLeft[k], crotchRight[k], crotchLeft[k + 1]});
-        bodyTris.insert(bodyTris.end(), {crotchRight[k], crotchRight[k + 1], crotchLeft[k + 1]});
+    // Pure 8x4 quad gusset bridging front pelvis (c=14..18) -> back pelvis (c=50..46) & both inner thighs
+    std::array<std::array<uint32_t, ARCH_COLS + 1>, 9> archGrid{};
+    for (int m = 0; m <= ARCH_COLS; ++m) {
+        archGrid[0][m] = torsoIdx(TORSO_RINGS, 14 + m);
+        archGrid[8][m] = torsoIdx(TORSO_RINGS, 50 - m);
     }
-    bodyTris.insert(bodyTris.end(), {crotchLeft[7], crotchRight[7], crotchLeft[8]});
+    for (int k = 1; k <= 7; ++k) {
+        archGrid[k][0]         = crotchLeft[k];
+        archGrid[k][ARCH_COLS] = crotchRight[k];
 
-    // Volume-preserving Taubin smoothing across the hip/glute/upper-thigh junction
+        const float u     = static_cast<float>(k) / 8.0f;
+        const float uArch = std::sin(u * kPi);
+        const QVector3D pL = verts[crotchLeft[k]].pos  / s;
+        const QVector3D pR = verts[crotchRight[k]].pos / s;
+
+        for (int m = 1; m < ARCH_COLS; ++m) {
+            const float tX = static_cast<float>(m) / static_cast<float>(ARCH_COLS);
+            const float v  = 1.0f - 2.0f * tX;
+            const QVector3D pFront = verts[archGrid[0][m]].pos / s;
+            const QVector3D pBack  = verts[archGrid[8][m]].pos / s;
+
+            const float xA = lerpf(pL.x(), pR.x(), tX);
+            const float zA = lerpf(pFront.z(), pBack.z(), u);
+            const float yA = ySplit - slingDropAmp * uArch + archCrownUp * (1.0f - v * v) * uArch;
+            const QVector3D ptU(xA, yA, zA);
+
+            DiverVertex vert = makeVertex4(ptU * s, QVector3D(0.0f, -1.0f, 0.0f),
+                                           bodyCol, bodyMat, BONE_PELVIS, 1.0f);
+            assignPelvisLegsWeights(vert, xA, yA, ySplit, 0);
+            archGrid[k][m] = static_cast<uint32_t>(verts.size());
+            verts.push_back(vert);
+            vertSideTag.push_back(0);
+        }
+    }
+
+    for (int k = 0; k < 8; ++k) {
+        for (int m = 0; m < ARCH_COLS; ++m) {
+            const uint32_t p00 = archGrid[k][m];
+            const uint32_t p01 = archGrid[k][m + 1];
+            const uint32_t p10 = archGrid[k + 1][m];
+            const uint32_t p11 = archGrid[k + 1][m + 1];
+            bodyTris.insert(bodyTris.end(), {p00, p01, p10, p01, p11, p10});
+        }
+    }
+
+    // Volume-preserving Taubin smoothing across the hip/glute/gusset/upper-thigh junction
     const uint32_t bodyVertEnd = static_cast<uint32_t>(verts.size());
     const size_t bodyCount = bodyVertEnd - bodyVertStart;
 
@@ -388,29 +488,30 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
     }
 
     std::vector<float> smoothW(bodyCount, 0.0f);
+    std::vector<uint8_t> lockMidX(bodyCount, 0u);
     std::vector<QVector3D> curPos(bodyCount);
     std::vector<QVector3D> tmpPos(bodyCount);
 
     for (size_t li = 0; li < bodyCount; ++li) {
         curPos[li] = verts[bodyVertStart + li].pos;
         const QVector3D ptU = curPos[li] / s;
-        float w = smoothBell(std::pow((ptU.y() - ySplit) / 0.145f, 2.0f));
-        if (w > 1e-4f) {
-            if (std::abs(ptU.x()) < 0.026f && ptU.z() < -0.05f) {
+        if (std::abs(ptU.x()) < 1e-4f) {
+            lockMidX[li] = 1u;
+        }
+        float w = smoothBell(std::pow((ptU.y() - ySplit) / 0.140f, 2.0f));
+        if (w > 1e-4f && !isWetsuit) {
+            if (std::abs(ptU.x()) < 0.026f && ptU.z() < -0.06f && ptU.y() > ySplit + 0.040f) {
                 w *= lerpf(0.35f, 1.0f, smoothstepf(0.0f, 0.026f, std::abs(ptU.x())));
-            }
-            if (std::abs(ptU.x()) < 0.020f && ptU.y() <= ySplit + 0.005f) {
-                w *= 0.25f;
             }
         }
         smoothW[li] = w;
     }
 
-    constexpr int TAUBIN_ITERS = 8;
+    const int taubinIters = isWetsuit ? 9 : 8;
     constexpr float kLambda =  0.45f;
     constexpr float kMu     = -0.46f;
 
-    for (int iter = 0; iter < TAUBIN_ITERS; ++iter) {
+    for (int iter = 0; iter < taubinIters; ++iter) {
         for (size_t li = 0; li < bodyCount; ++li) {
             const float w = smoothW[li];
             if (w <= 1e-4f || adj[li].empty()) {
@@ -421,6 +522,7 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
             for (uint32_t nb : adj[li]) avg += curPos[nb];
             avg /= static_cast<float>(adj[li].size());
             tmpPos[li] = curPos[li] + (avg - curPos[li]) * (kLambda * w);
+            if (lockMidX[li]) tmpPos[li].setX(0.0f);
         }
         for (size_t li = 0; li < bodyCount; ++li) {
             const float w = smoothW[li];
@@ -432,6 +534,7 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
             for (uint32_t nb : adj[li]) avg += tmpPos[nb];
             avg /= static_cast<float>(adj[li].size());
             curPos[li] = tmpPos[li] + (avg - tmpPos[li]) * (kMu * w);
+            if (lockMidX[li]) curPos[li].setX(0.0f);
         }
     }
 
@@ -439,15 +542,10 @@ void buildUnifiedBodyAndLegs(std::vector<DiverVertex>& verts, std::vector<uint32
         if (smoothW[li] > 1e-4f) {
             verts[bodyVertStart + li].pos = curPos[li];
             const QVector3D ptU = curPos[li] / s;
-            if (ptU.y() <= 0.0f && ptU.y() > -0.26f) {
-                const float wt = computePelvisThighWeight(ptU.x(), ptU.y());
-                auto& v = verts[bodyVertStart + li];
-                v.boneIds[0]     = BONE_PELVIS;
-                v.boneWeights[0] = 1.0f - wt;
-                v.boneIds[1]     = (ptU.x() >= 0.0f) ? BONE_THIGH_L : BONE_THIGH_R;
-                v.boneWeights[1] = wt;
-                v.boneIds[2]     = 0; v.boneWeights[2] = 0.0f;
-                v.boneIds[3]     = 0; v.boneWeights[3] = 0.0f;
+            if (ptU.y() <= -0.02f && ptU.y() > -0.25f) {
+                assignPelvisLegsWeights(verts[bodyVertStart + li],
+                                        lockMidX[li] ? 0.0f : ptU.x(),
+                                        ptU.y(), ySplit, vertSideTag[li]);
             }
         }
     }
@@ -654,10 +752,8 @@ void appendBareFoot(std::vector<DiverVertex>& verts, std::vector<uint32_t>& inds
     const QVector3D pAnkle = sk.bindPos[bFoot];
     const QVector3D skin   = baseSkinColor(p.gender);
 
-    // Heel & instep
     appendEllipsoid(verts, inds, pAnkle + QVector3D(0.0f, -0.042f * s, -0.014f * s),
                     QVector3D(0.036f, 0.042f, 0.044f) * s, 7, 12, skin, DIVER_MAT_SKIN, bFoot);
-    // Arch & forefoot tapering cleanly to toes
     appendSkinnedLimb(verts, inds,
                       pAnkle + QVector3D(0.0f, -0.058f * s, -0.015f * s),
                       pAnkle + QVector3D(0.0f, -0.068f * s,  0.145f * s),
@@ -673,7 +769,7 @@ void appendBareFoot(std::vector<DiverVertex>& verts, std::vector<uint32_t>& inds
 namespace HumanMeshUtil {
 
 float computePelvisThighWeight(float x, float y) {
-    const float sideMask  = smoothstepf(0.010f, 0.072f, std::abs(x));
+    const float sideMask  = smoothstepf(0.012f, 0.075f, std::abs(x));
     const float baseRamp  = smoothstepf(0.015f, -0.240f, y);
     const float lowerFull = smoothstepf(-0.155f, -0.250f, y);
     return clampf(baseRamp * lerpf(sideMask, 1.0f, lowerFull), 0.0f, 1.0f);
@@ -730,46 +826,47 @@ void computeTorsoSkinWeights(const DiverProportions& p, const QVector3D& ptUnsca
 }
 
 QVector3D evalTorsoBaseSurface(const DiverProportions& p, float y, float ang, HumanBodyStyle style) {
-    const bool isFemale = (p.gender == DiverGender::Female);
+    const bool isFemale  = (p.gender == DiverGender::Female);
+    const bool isWetsuit = (style == HumanBodyStyle::WetsuitDraped);
 
     static constexpr std::array<Knot, 12> kFemaleRx = {{
-        {-0.135f, 0.205f}, {-0.075f, 0.212f}, {-0.015f, 0.202f}, { 0.060f, 0.168f},
+        {-0.140f, 0.204f}, {-0.075f, 0.212f}, {-0.015f, 0.202f}, { 0.060f, 0.168f},
         { 0.120f, 0.134f}, { 0.175f, 0.118f}, { 0.265f, 0.140f}, { 0.365f, 0.158f},
         { 0.455f, 0.176f}, { 0.500f, 0.168f}, { 0.545f, 0.096f}, { 0.670f, 0.050f}
     }};
     static constexpr std::array<Knot, 12> kFemaleRzFront = {{
-        {-0.135f, 0.094f}, {-0.075f, 0.102f}, {-0.015f, 0.105f}, { 0.060f, 0.102f},
+        {-0.140f, 0.094f}, {-0.075f, 0.102f}, {-0.015f, 0.105f}, { 0.060f, 0.102f},
         { 0.120f, 0.093f}, { 0.175f, 0.088f}, { 0.265f, 0.096f}, { 0.365f, 0.104f},
         { 0.455f, 0.098f}, { 0.500f, 0.084f}, { 0.545f, 0.064f}, { 0.670f, 0.048f}
     }};
     static constexpr std::array<Knot, 12> kFemaleRzBack = {{
-        {-0.135f, 0.118f}, {-0.075f, 0.120f}, {-0.015f, 0.110f}, { 0.060f, 0.096f},
+        {-0.140f, 0.120f}, {-0.075f, 0.120f}, {-0.015f, 0.110f}, { 0.060f, 0.096f},
         { 0.120f, 0.087f}, { 0.175f, 0.084f}, { 0.265f, 0.096f}, { 0.365f, 0.106f},
         { 0.455f, 0.102f}, { 0.500f, 0.086f}, { 0.545f, 0.064f}, { 0.670f, 0.048f}
     }};
     static constexpr std::array<Knot, 8> kFemaleCenterZ = {{
-        {-0.135f, -0.010f}, {-0.050f, -0.008f}, {0.175f, 0.014f}, {0.310f, 0.004f},
+        {-0.140f, -0.010f}, {-0.050f, -0.008f}, {0.175f, 0.014f}, {0.310f, 0.004f},
         { 0.430f, -0.004f}, { 0.520f,  0.006f}, {0.590f, 0.014f}, {0.670f, 0.020f}
     }};
 
     static constexpr std::array<Knot, 12> kMaleRx = {{
-        {-0.115f, 0.176f}, {-0.055f, 0.176f}, { 0.010f, 0.170f}, { 0.075f, 0.162f},
+        {-0.122f, 0.179f}, {-0.055f, 0.176f}, { 0.010f, 0.170f}, { 0.075f, 0.162f},
         { 0.155f, 0.152f}, { 0.255f, 0.172f}, { 0.365f, 0.208f}, { 0.455f, 0.232f},
         { 0.505f, 0.224f}, { 0.550f, 0.122f}, { 0.595f, 0.066f}, { 0.670f, 0.060f}
     }};
     static constexpr std::array<Knot, 12> kMaleRzFront = {{
-        {-0.115f, 0.094f}, {-0.055f, 0.104f}, { 0.010f, 0.108f}, { 0.075f, 0.106f},
+        {-0.122f, 0.094f}, {-0.055f, 0.104f}, { 0.010f, 0.108f}, { 0.075f, 0.106f},
         { 0.155f, 0.106f}, { 0.255f, 0.118f}, { 0.365f, 0.134f}, { 0.455f, 0.126f},
         { 0.505f, 0.100f}, { 0.550f, 0.072f}, { 0.595f, 0.062f}, { 0.670f, 0.058f}
     }};
     static constexpr std::array<Knot, 12> kMaleRzBack = {{
-        {-0.115f, 0.102f}, {-0.055f, 0.106f}, { 0.010f, 0.104f}, { 0.075f, 0.100f},
+        {-0.122f, 0.104f}, {-0.055f, 0.106f}, { 0.010f, 0.104f}, { 0.075f, 0.100f},
         { 0.155f, 0.100f}, { 0.255f, 0.114f}, { 0.365f, 0.128f}, { 0.455f, 0.122f},
         { 0.505f, 0.098f}, { 0.550f, 0.074f}, { 0.595f, 0.062f}, { 0.670f, 0.058f}
     }};
     static constexpr std::array<Knot, 8> kMaleCenterZ = {{
-        {-0.115f, -0.006f}, {-0.025f, -0.004f}, {0.150f, 0.008f}, {0.310f, 0.000f},
-        { 0.430f, -0.006f}, { 0.520f,  0.004f}, {0.590f, 0.012f}, { 0.670f, 0.018f}
+        {-0.122f, -0.006f}, {-0.025f, -0.004f}, {0.150f, 0.008f}, {0.310f, 0.000f},
+        { 0.430f, -0.006f}, { 0.520f,  0.004f}, {0.590f, 0.012f}, {0.670f, 0.018f}
     }};
 
     const float ca       = std::cos(ang);
@@ -791,14 +888,12 @@ QVector3D evalTorsoBaseSurface(const DiverProportions& p, float y, float ang, Hu
     float x = ca * rx * cornerBoost;
     float z = cz + sa * rz * cornerBoost;
 
-    // 1. Subtle dorsal spine groove along lower/mid back
     if (sa < -0.35f) {
         const float backCenter = std::exp(-std::pow(x / 0.028f, 2.0f));
         const float spineSpan  = smoothstepf(0.05f, 0.16f, y) * (1.0f - smoothstepf(0.45f, 0.53f, y));
         z += backCenter * spineSpan * smoothstepf(-0.45f, -0.88f, sa) * (isFemale ? 0.013f : 0.010f);
     }
 
-    // 2. Natural athletic glutes: broad C1 raised-cosine bell flowing smoothly into upper hamstrings
     if (sa < -0.02f && y < 0.12f) {
         const float gXCenter = isFemale ?  0.090f :  0.068f;
         const float gXRad    = isFemale ?  0.132f :  0.096f;
@@ -810,24 +905,27 @@ QVector3D evalTorsoBaseSurface(const DiverProportions& p, float y, float ang, Hu
         const float dy = (y - gYCenter) / gYRad;
         const float bell = smoothBell(dx * dx + dy * dy) * smoothstepf(-0.04f, -0.58f, sa);
 
-        const float gluteProj = isFemale ? 0.034f : 0.013f;
+        const float gluteProj = isFemale ? 0.036f : 0.013f;
         z -= bell * gluteProj;
         x += sideSign * bell * (isFemale ? 0.008f : 0.002f);
 
-        const float cleftX = std::exp(-std::pow(x / (isFemale ? 0.028f : 0.020f), 2.0f));
+        // Subtle gluteal definition fading out cleanly above the gusset
+        const float cleftFade = smoothstepf(isFemale ? -0.095f : -0.085f, isFemale ? -0.042f : -0.035f, y);
+        const float cleftX = std::exp(-std::pow(x / (isFemale ? 0.030f : 0.022f), 2.0f));
         const float cleftY = smoothBell(std::pow((y - gYCenter) / (isFemale ? 0.118f : 0.085f), 2.0f));
-        const float cleft  = cleftX * cleftY * smoothstepf(-0.62f, -0.94f, sa);
-        z += cleft * (isFemale ? 0.020f : 0.008f);
+        const float cleftDepth = isWetsuit
+                                     ? (isFemale ? 0.009f : 0.004f)
+                                     : (isFemale ? 0.018f : 0.008f);
+        const float cleft  = cleftX * cleftY * cleftFade * smoothstepf(-0.62f, -0.94f, sa);
+        z += cleft * cleftDepth;
     }
 
-    // 3. Chest anatomy: distinct bilateral breasts for AnatomicalBase vs elastic wetsuit compression for WetsuitDraped
     if (sa > 0.02f && y > 0.20f && y < 0.52f) {
         if (isFemale && p.breastVolume > 0.05f) {
             if (style == HumanBodyStyle::AnatomicalBase) {
-                // Bare female anatomy: two clearly separated natural teardrop breasts with sternum valley
                 const float frontGate = smoothstepf(0.08f, 0.50f, sa);
                 const float bXCenter  = 0.073f;
-                const float bXRad     = 0.072f; // Strictly separated across sternum (x = 0)
+                const float bXRad     = 0.072f;
                 const float bYCenter  = 0.344f;
                 const float bYRad     = (y > bYCenter) ? 0.108f : 0.058f;
                 const float dx        = (std::abs(x) - bXCenter) / bXRad;
@@ -837,7 +935,6 @@ QVector3D evalTorsoBaseSurface(const DiverProportions& p, float y, float ang, Hu
                 z += breast * 0.068f * p.breastVolume;
                 x += sideSign * breast * 0.013f * p.breastVolume;
 
-                // Clean anatomical sternum cleavage and subtle inframammary fold below each breast
                 const float sternum = std::exp(-std::pow(x / 0.021f, 2.0f))
                                       * smoothBell(std::pow((y - 0.350f) / 0.072f, 2.0f))
                                       * smoothstepf(0.62f, 0.94f, sa);
@@ -846,7 +943,6 @@ QVector3D evalTorsoBaseSurface(const DiverProportions& p, float y, float ang, Hu
                                         * smoothstepf(0.25f, 0.72f, sa);
                 z -= (sternum * 0.012f + underFold * 0.008f) * p.breastVolume;
             } else {
-                // Elastic wetsuit compression: taut neoprene bridge across sternum + softly compressed fullness
                 const float frontGate = smoothstepf(0.04f, 0.46f, sa);
                 const float bYCenter  = 0.352f;
                 const float bYRad     = (y > bYCenter) ? 0.132f : 0.092f;
@@ -1292,6 +1388,7 @@ DiverSkeleton DiverSkeleton::build(const DiverProportions& p) {
         }
     }
 
+    // Natural anatomical Q-angle convergence from hip to knee & slim ankle alignment
     for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
         const float side = (sideIdx == 0) ? 1.0f : -1.0f;
         const int thigh  = (sideIdx == 0) ? BONE_THIGH_L   : BONE_THIGH_R;
@@ -1300,9 +1397,9 @@ DiverSkeleton DiverSkeleton::build(const DiverProportions& p) {
         const int finMid = (sideIdx == 0) ? BONE_FIN_MID_L : BONE_FIN_MID_R;
         const int finTip = (sideIdx == 0) ? BONE_FIN_TIP_L : BONE_FIN_TIP_R;
 
-        const float hipX   = side * (isFemale ? 0.100f : 0.089f);
-        const float kneeX  = side * (isFemale ? 0.084f : 0.086f);
-        const float ankleX = side * (isFemale ? 0.080f : 0.085f);
+        const float hipX   = side * (isFemale ? 0.098f : 0.089f);
+        const float kneeX  = side * (isFemale ? 0.066f : 0.071f);
+        const float ankleX = side * (isFemale ? 0.062f : 0.068f);
 
         setBone(thigh,  BONE_PELVIS, QVector3D(hipX,   -0.06f, 0.00f));
         setBone(shin,   thigh,       QVector3D(kneeX,  -0.48f, 0.01f));
@@ -1336,10 +1433,8 @@ void HumanMeshGenerator::buildBaseBody(std::vector<DiverVertex>& verts, std::vec
     const float s        = p.heightScale;
     const float rH       = p.headRadius;
 
-    // 1. Unified seamless torso + pelvis + glutes + crotch + both legs
     buildUnifiedBodyAndLegs(verts, inds, p, sk, style);
 
-    // 2. Head / neoprene hood base
     const QVector3D headC = sk.bindPos[BONE_HEAD] + QVector3D(0.0f, 0.052f * s, 0.004f * s);
     appendEllipsoid(verts, inds, headC,
                     QVector3D(rH * 0.90f, rH * 1.14f, rH * 1.05f) * s,
@@ -1348,13 +1443,11 @@ void HumanMeshGenerator::buildBaseBody(std::vector<DiverVertex>& verts, std::vec
                     isWetsuit ? DIVER_MAT_NEOPRENE : DIVER_MAT_SKIN,
                     BONE_HEAD);
 
-    // 3. Organic arms + sculpted palms + 5 articulated fingers per hand
     for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
         appendOrganicArm(verts, inds, p, sk, sideIdx, style);
         appendArticulatedHand(verts, inds, p, sk, sideIdx, style);
     }
 
-    // 4. Bare anatomical feet for standalone human figures (scuba divers mount fin booties at ankles)
     if (!isWetsuit) {
         for (int sideIdx = 0; sideIdx < 2; ++sideIdx) {
             appendBareFoot(verts, inds, p, sk, sideIdx);

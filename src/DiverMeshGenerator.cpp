@@ -623,7 +623,7 @@ void buildProfiledFin(std::vector<DiverVertex>& verts, std::vector<uint32_t>& in
         return mixVec(pMid - finDir * (0.03f * s), pEnd, v);
     };
     auto bladeHalfWidth = [&](float v) -> float {
-        return lerpf(0.064f, 0.116f, std::pow(clampf(v, 0.0f, 1.0f), 0.78f)) * s;
+        return lerpf(0.060f, 0.092f, std::pow(clampf(v, 0.0f, 1.0f), 0.78f)) * s;
     };
 
     constexpr int B_ROWS = 12;

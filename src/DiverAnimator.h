@@ -35,6 +35,8 @@ public:
     QVector3D regulatorWorldPos() const { return m_regulatorWorldPos; }
     QVector3D headForwardWorld() const { return m_headForwardWorld; }
     float     swimBlend() const { return m_swimBlend; }
+    float     breathPhase() const { return m_breathPhase; }
+    bool      isExhaling() const { return m_exhaling; }
 
 private:
     std::array<QQuaternion, DIVER_BONE_COUNT> m_localRot{};
@@ -44,11 +46,27 @@ private:
     QVector3D m_regulatorWorldPos{0.0f, 0.0f, 0.0f};
     QVector3D m_headForwardWorld{0.0f, 0.0f, 1.0f};
 
-    float m_swimPhase   = 0.0f;
-    float m_idlePhase   = 0.0f;
-    float m_swimBlend   = 0.0f;
-    float m_sprintBlend = 0.0f;
-    float m_headYaw     = 0.0f;
-    float m_headPitch   = 0.0f;
-    bool  m_initialized = false;
+    float m_swimPhase      = 0.0f;
+    float m_idlePhase      = 0.0f;
+    float m_scullPhase     = 0.0f;
+    float m_revStrokePhase = 0.0f;
+    float m_breathPhase    = 0.0f;
+    float m_swimBlend      = 0.0f;
+    float m_sprintBlend    = 0.0f;
+    float m_reverseBlend   = 0.0f;
+    float m_airborneBlend  = 0.0f;
+
+    float m_localFwd       = 0.0f;
+    float m_localLeft      = 0.0f;
+    float m_localUp        = 0.0f;
+    float m_lastFwdSpeed   = 0.0f;
+    float m_accelSurge     = 0.0f;
+    float m_smoothYawRate  = 0.0f;
+    float m_smoothBank     = 0.0f;
+    float m_smoothPitch    = 0.0f;
+
+    float m_headYaw        = 0.0f;
+    float m_headPitch      = 0.0f;
+    bool  m_exhaling       = false;
+    bool  m_initialized    = false;
 };

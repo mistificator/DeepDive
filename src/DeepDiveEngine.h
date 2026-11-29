@@ -19,6 +19,13 @@ enum class CameraMode {
     ThirdPersonDiverFemale = 5
 };
 
+enum class ThirdPersonView {
+    Rear = 0,
+    Front = 1,
+    Side = 2,
+    FarRear = 3
+};
+
 struct EngineInput {
     float yawDelta = 0.0f;
     float pitchDelta = 0.0f;
@@ -67,6 +74,7 @@ public:
     // World & gameplay actions
     void cycleBiome();
     void cycleCameraMode();
+    void cycleThirdPersonView();
     void toggleHeadlight();
     void summonWhaleNearPlayer();
 
@@ -92,9 +100,11 @@ public:
     float waterHeightAtCamera() const { return m_camWaterHeight; }
     float surfaceAltitude() const;
 
-    // Camera mode, avatar, diver skeleton & bathyscaphe headlight state
+    // Camera mode, 3rd-person orbit view, avatar, diver skeleton & bathyscaphe headlight state
     CameraMode cameraMode() const { return m_cameraMode; }
     const char* cameraModeName() const;
+    ThirdPersonView thirdPersonView() const { return m_thirdPersonView; }
+    const char* thirdPersonViewName() const;
     bool hasPlayerAvatar() const { return m_cameraMode != CameraMode::FirstPerson; }
     bool isDiverCameraMode() const {
         return m_cameraMode == CameraMode::ThirdPersonDiverMale
@@ -171,6 +181,8 @@ private:
 
     static constexpr int WHALE_COLLIDER_COUNT = 7;
 
+    QVector3D controlForward() const;
+    QVector3D controlRight() const;
     const DiverSkeleton& activeDiverSkeleton() const;
     void configurePlayerAvatar(bool resetOrientation);
     float playerCollisionRadius() const;
@@ -178,7 +190,9 @@ private:
     float playerSurfaceMargin() const;
     float defaultCameraArmDist() const;
     void updatePlayerAvatarAndCamera(float realDt, float simDt,
-                                     const QVector3D& wishDir, bool moving, bool sprint);
+                                     const QVector3D& wishDir,
+                                     float moveForward, float moveRight,
+                                     bool moving, bool sprint);
     bool isCameraPointClear(const QVector3D& pt, float radius, bool allowAboveWater) const;
 
     void spawnWhalePass(bool nearPlayer);
@@ -229,7 +243,7 @@ private:
     std::array<QVector3D, MAX_LURE_LIGHTS> m_lurePositions{};
     int m_lureCount = 0;
 
-    // 3D airborne spray / mist ring buffer (breach fountains, splashdown crowns, whale blow spout, sub wake)
+    // 3D airborne spray / mist ring buffer
     std::array<AirSprayParticle, MAX_SPRAY_PARTICLES> m_sprayPool{};
     int m_sprayCursor = 0;
     std::vector<SprayGpuVertex> m_sprayGpuVerts;
@@ -261,6 +275,12 @@ private:
 
     // Player body, third-person avatar, procedural scuba divers, headlight & camera rig
     CameraMode m_cameraMode = CameraMode::FirstPerson;
+    ThirdPersonView m_thirdPersonView = ThirdPersonView::Rear;
+    float m_camOrbitYaw = 0.0f;
+    float m_camDistMult = 1.0f;
+    float m_camLiftY    = 0.44f;
+    float m_camSideOff  = 0.0f;
+
     FaunaAgent m_playerAvatar{};
     DiverSkeleton m_diverSkeletonMale{};
     DiverSkeleton m_diverSkeletonFemale{};
