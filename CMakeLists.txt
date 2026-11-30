@@ -234,6 +234,8 @@ elseif(APPLE)
         MACOSX_BUNDLE_BUNDLE_VERSION "${DEEPDIVE_VERSION_TWEAK}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_INFO_STRING "Deep Dive ${PROJECT_VERSION}"
+        MACOSX_RPATH TRUE
+        INSTALL_RPATH "@executable_path/../Frameworks"
     )
 endif()
 
@@ -281,20 +283,103 @@ elseif(APPLE)
 
     get_target_property(_qmake_exe Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin_dir "${_qmake_exe}" DIRECTORY)
+    get_filename_component(_qt_root_dir "${_qt_bin_dir}" DIRECTORY)
+    set(_qt_lib_dir "${_qt_root_dir}/lib")
+    set(_qt_plugins_dir "${_qt_root_dir}/plugins")
+
     find_program(MACDEPLOYQT_EXECUTABLE macdeployqt HINTS "${_qt_bin_dir}" REQUIRED)
 
     install(CODE "
         set(_staging \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\")
         set(_bundle \"\${_staging}/DeepDive.app\")
-        message(STATUS \"Running macdeployqt on \${_bundle}\")
+        set(_exe \"\${_bundle}/Contents/MacOS/DeepDive\")
+
+        message(STATUS \"Running macdeployqt on \${_bundle} (libpath: ${_qt_lib_dir})\")
         execute_process(
-            COMMAND \"${MACDEPLOYQT_EXECUTABLE}\" \"\${_bundle}\" -always-overwrite
+            COMMAND \"${MACDEPLOYQT_EXECUTABLE}\"
+                \"\${_bundle}\"
+                \"-libpath=${_qt_lib_dir}\"
+                -always-overwrite
+                -verbose=1
             RESULT_VARIABLE _macdeploy_res
         )
         if(NOT _macdeploy_res EQUAL 0)
             message(FATAL_ERROR \"macdeployqt failed with code \${_macdeploy_res}\")
         endif()
-        # Apple Silicon требует валидную подпись после правки rpath утилитой macdeployqt
+
+        # Если macdeployqt пропустил нативный плагин CoreAudio/Darwin, докопируем его и прогоним второй проход
+        if(NOT EXISTS \"\${_bundle}/Contents/PlugIns/multimedia/libdarwinmediaplugin.dylib\"
+           AND EXISTS \"${_qt_plugins_dir}/multimedia/libdarwinmediaplugin.dylib\")
+            message(STATUS \"Copying libdarwinmediaplugin.dylib manually and re-running macdeployqt\")
+            file(MAKE_DIRECTORY \"\${_bundle}/Contents/PlugIns/multimedia\")
+            file(COPY \"${_qt_plugins_dir}/multimedia/libdarwinmediaplugin.dylib\"
+                 DESTINATION \"\${_bundle}/Contents/PlugIns/multimedia\")
+            execute_process(
+                COMMAND \"${MACDEPLOYQT_EXECUTABLE}\"
+                    \"\${_bundle}\"
+                    \"-libpath=${_qt_lib_dir}\"
+                    -always-overwrite
+                    -verbose=1
+                RESULT_VARIABLE _macdeploy_res2
+            )
+            if(NOT _macdeploy_res2 EQUAL 0)
+                message(FATAL_ERROR \"macdeployqt (2nd pass) failed with code \${_macdeploy_res2}\")
+            endif()
+        endif()
+
+        # Используем только нативный CoreAudio/Darwin бэкенд QtMultimedia: убираем FFmpeg-плагин и libav*/libsw*
+        if(EXISTS \"\${_bundle}/Contents/PlugIns/multimedia/libdarwinmediaplugin.dylib\")
+            file(REMOVE
+                \"\${_bundle}/Contents/PlugIns/multimedia/libffmpegmediaplugin.dylib\"
+                \"\${_bundle}/Contents/PlugIns/multimedia/libmockmediaplugin.dylib\"
+            )
+            file(GLOB _ffmpeg_libs
+                \"\${_bundle}/Contents/Frameworks/libav*.dylib\"
+                \"\${_bundle}/Contents/Frameworks/libsw*.dylib\"
+            )
+            if(_ffmpeg_libs)
+                message(STATUS \"Removing unused FFmpeg libraries: \${_ffmpeg_libs}\")
+                file(REMOVE \${_ffmpeg_libs})
+            endif()
+        else()
+            message(FATAL_ERROR \"libdarwinmediaplugin.dylib was not deployed into \${_bundle}/Contents/PlugIns/multimedia\")
+        endif()
+
+        # Страховка от тихого пропуска критичных фреймворков, плагинов и qt.conf
+        foreach(_req_path
+            \"Contents/Resources/qt.conf\"
+            \"Contents/Frameworks/QtOpenGLWidgets.framework\"
+            \"Contents/Frameworks/QtMultimedia.framework\"
+            \"Contents/PlugIns/platforms/libqcocoa.dylib\"
+            \"Contents/PlugIns/multimedia/libdarwinmediaplugin.dylib\"
+        )
+            if(NOT EXISTS \"\${_bundle}/\${_req_path}\")
+                message(FATAL_ERROR \"Missing required Qt bundle file: \${_bundle}/\${_req_path}\")
+            endif()
+        endforeach()
+
+        # Гарантируем наличие LC_RPATH @executable_path/../Frameworks
+        execute_process(
+            COMMAND otool -l \"\${_exe}\"
+            OUTPUT_VARIABLE _otool_out
+            RESULT_VARIABLE _otool_res
+        )
+        if(NOT _otool_res EQUAL 0)
+            message(FATAL_ERROR \"otool failed on \${_exe}\")
+        endif()
+        string(FIND \"\${_otool_out}\" \"@executable_path/../Frameworks\" _rpath_pos)
+        if(_rpath_pos EQUAL -1)
+            message(STATUS \"Adding missing LC_RPATH @executable_path/../Frameworks to \${_exe}\")
+            execute_process(
+                COMMAND install_name_tool -add_rpath \"@executable_path/../Frameworks\" \"\${_exe}\"
+                RESULT_VARIABLE _rpath_res
+            )
+            if(NOT _rpath_res EQUAL 0)
+                message(FATAL_ERROR \"install_name_tool -add_rpath failed with code \${_rpath_res}\")
+            endif()
+        endif()
+
+        # Apple Silicon требует валидную подпись строго ПОСЛЕ всех правок бандла
         execute_process(
             COMMAND codesign --force --deep --sign - \"\${_bundle}\"
             RESULT_VARIABLE _sign_res

@@ -157,12 +157,311 @@ jobs:
       - name: Package (DMG + Portable ZIP)
         run: |
           # Повторная попытка для DragNDrop на случай кратковременной блокировки hdiutil Spotlight-ом
+          DMG_OK=0
           for i in 1 2 3; do
-            cpack --config build/CPackConfig.cmake -G "DragNDrop" -B dist && break
+            if cpack --config build/CPackConfig.cmake -G "DragNDrop" -B dist; then
+              DMG_OK=1
+              break
+            fi
             echo "hdiutil busy, retrying ($i/3)..."
             sleep 5
           done
+          test "$DMG_OK" -eq 1
           cpack --config build/CPackConfig.cmake -G "ZIP" -B dist
+
+      - name: Verify macOS bundle (Mach-O, RPATH, QtMultimedia, codesign, runtime smoke test)
+        run: |
+          set -euo pipefail
+
+          cleanup() {
+            if mount | grep -q "/tmp/verify-dmg"; then
+              hdiutil detach /tmp/verify-dmg -force || true
+            fi
+            rm -rf /tmp/verify-app /tmp/verify-dmg /tmp/mm_probe.cpp /tmp/mm_probe.o /tmp/mm_probe.log /tmp/app_smoke.log
+          }
+          trap cleanup EXIT
+          cleanup
+
+          # 1. Распаковка ZIP и проверка монтирования DMG
+          mkdir -p /tmp/verify-app /tmp/verify-dmg
+          unzip -q dist/*.zip -d /tmp/verify-app
+          APP=$(find /tmp/verify-app -maxdepth 3 -name "DeepDive.app" | head -n 1)
+          test -n "$APP"
+          echo "Verified app bundle: $APP"
+
+          DMG=$(ls dist/*.dmg | head -n 1)
+          hdiutil attach -nobrowse -readonly -mountpoint /tmp/verify-dmg "$DMG"
+          test -x "/tmp/verify-dmg/DeepDive.app/Contents/MacOS/DeepDive"
+          codesign --verify --deep --strict "/tmp/verify-dmg/DeepDive.app"
+          hdiutil detach /tmp/verify-dmg
+
+          # 2. Обязательные файлы Qt, qt.conf и нативный бэкенд QtMultimedia (без FFmpeg)
+          echo "=== Checking qt.conf & deployed Qt files ==="
+          cat "$APP/Contents/Resources/qt.conf"
+          grep -q "PlugIns" "$APP/Contents/Resources/qt.conf"
+          test -d "$APP/Contents/Frameworks/QtOpenGLWidgets.framework"
+          test -d "$APP/Contents/Frameworks/QtWidgets.framework"
+          test -d "$APP/Contents/Frameworks/QtMultimedia.framework"
+          test -d "$APP/Contents/Frameworks/QtNetwork.framework"
+          test -f "$APP/Contents/PlugIns/platforms/libqcocoa.dylib"
+          test -f "$APP/Contents/PlugIns/multimedia/libdarwinmediaplugin.dylib"
+          test ! -f "$APP/Contents/PlugIns/multimedia/libffmpegmediaplugin.dylib"
+          ! ls "$APP/Contents/Frameworks"/libav*.dylib 2>/dev/null
+
+          # 3. Рекурсивная проверка ВСЕХ Mach-O файлов (архитектура, LC_RPATH, разрешение всех зависимостей)
+          echo "=== Recursive Mach-O dependency verification ==="
+          python3 - "$APP" <<'PYEOF'
+          import os
+          import re
+          import subprocess
+          import sys
+
+          app = os.path.realpath(sys.argv[1])
+          exe = os.path.join(app, "Contents", "MacOS", "DeepDive")
+          exe_dir = os.path.dirname(exe)
+
+          MACHO_MAGICS = {
+              b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+              b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+              b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+          }
+
+          def is_macho(path):
+              if os.path.islink(path) or not os.path.isfile(path):
+                  return False
+              try:
+                  with open(path, "rb") as f:
+                      return f.read(4) in MACHO_MAGICS
+              except OSError:
+                  return False
+
+          def run(cmd):
+              return subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
+
+          def get_rpaths(path):
+              out = run(["otool", "-arch", "arm64", "-l", path])
+              rpaths = []
+              lines = out.splitlines()
+              for i, line in enumerate(lines):
+                  if "cmd LC_RPATH" in line:
+                      for j in range(i + 1, min(i + 5, len(lines))):
+                          m = re.search(r"path\s+(.+?)\s+\(offset", lines[j])
+                          if m:
+                              rpaths.append(m.group(1))
+                              break
+              return rpaths
+
+          def get_install_id(path):
+              lines = [l.strip() for l in run(["otool", "-arch", "arm64", "-D", path]).splitlines() if l.strip()]
+              return lines[1] if len(lines) >= 2 else None
+
+          def get_deps(path):
+              install_id = get_install_id(path)
+              lines = run(["otool", "-arch", "arm64", "-L", path]).splitlines()[1:]
+              deps = []
+              skipped_self = False
+              for line in lines:
+                  m = re.match(r"^\s+(.+?)\s+\(compatibility version", line)
+                  if not m:
+                      continue
+                  dep = m.group(1)
+                  if install_id and not skipped_self and dep == install_id:
+                      skipped_self = True
+                      continue
+                  deps.append(dep)
+              return deps
+
+          exe_rpaths = get_rpaths(exe)
+          print(f"Main executable LC_RPATH: {exe_rpaths}")
+          if "@executable_path/../Frameworks" not in exe_rpaths:
+              sys.exit("ERROR: Main executable is missing @executable_path/../Frameworks in LC_RPATH")
+
+          machos = []
+          for root, _, files in os.walk(app):
+              for fn in files:
+                  p = os.path.join(root, fn)
+                  if is_macho(p):
+                      machos.append(p)
+
+          print(f"Inspecting {len(machos)} Mach-O binaries inside DeepDive.app...")
+          errors = []
+          for mpath in sorted(machos):
+              rel = os.path.relpath(mpath, app)
+              archs = run(["lipo", "-archs", mpath]).split()
+              if "arm64" not in archs:
+                  errors.append(f"{rel}: missing arm64 slice (found {archs})")
+                  continue
+
+              loader_dir = os.path.dirname(mpath)
+              rpaths = get_rpaths(mpath) + exe_rpaths
+              for dep in get_deps(mpath):
+                  if dep.startswith("/System/Library/") or dep.startswith("/usr/lib/"):
+                      continue
+                  if dep.startswith("/"):
+                      errors.append(f"{rel}: non-system absolute dependency: {dep}")
+                      continue
+
+                  resolved = None
+                  if dep.startswith("@executable_path/"):
+                      cand = os.path.normpath(os.path.join(exe_dir, dep[len("@executable_path/"):]))
+                      if os.path.exists(cand):
+                          resolved = cand
+                  elif dep.startswith("@loader_path/"):
+                      cand = os.path.normpath(os.path.join(loader_dir, dep[len("@loader_path/"):]))
+                      if os.path.exists(cand):
+                          resolved = cand
+                  elif dep.startswith("@rpath/"):
+                      sub = dep[len("@rpath/"):]
+                      for rp in rpaths:
+                          if rp.startswith("@executable_path"):
+                              base = exe_dir + rp[len("@executable_path"):]
+                          elif rp.startswith("@loader_path"):
+                              base = loader_dir + rp[len("@loader_path"):]
+                          else:
+                              base = rp
+                          cand = os.path.normpath(os.path.join(base, sub))
+                          if os.path.exists(cand):
+                              resolved = cand
+                              break
+                  else:
+                      errors.append(f"{rel}: unexpected relative dependency: {dep}")
+                      continue
+
+                  if not resolved:
+                      errors.append(f"{rel}: UNRESOLVED dependency: {dep} (rpaths={rpaths})")
+                  elif not os.path.realpath(resolved).startswith(app + os.sep):
+                      errors.append(f"{rel}: dependency resolves OUTSIDE bundle: {dep} -> {resolved}")
+
+          if errors:
+              print("FAILED Mach-O verification:")
+              for e in errors:
+                  print("  -", e)
+              sys.exit(1)
+
+          print("OK: All Mach-O dependencies resolved cleanly inside DeepDive.app.")
+          PYEOF
+
+          # 4. Проверка подписи оригинального (нетронутого) бандла
+          echo "=== Code signature verification ==="
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+          # 5. Runtime-тест загрузки QtMultimedia (darwin/CoreAudio) внутри бандла без Qt SDK в окружении
+          echo "=== Runtime QtMultimedia backend probe ==="
+          QT_LIBS=$(qmake -query QT_INSTALL_LIBS)
+          cat <<'CPPEOF' > /tmp/mm_probe.cpp
+          #include <QtCore/QCoreApplication>
+          #include <QtCore/QDebug>
+          #include <QtMultimedia/QAudioDevice>
+          #include <QtMultimedia/QAudioFormat>
+          #include <QtMultimedia/QAudioSink>
+          #include <QtMultimedia/QMediaDevices>
+
+          int main(int argc, char* argv[]) {
+              QCoreApplication app(argc, argv);
+              qInfo() << "Library paths:" << QCoreApplication::libraryPaths();
+
+              const auto outputs = QMediaDevices::audioOutputs();
+              qInfo() << "Audio output devices:" << outputs.size();
+              for (const auto& d : outputs) {
+                  qInfo() << "  Device:" << d.description() << "default:" << d.isDefault();
+              }
+
+              QAudioDevice dev = QMediaDevices::defaultAudioOutput();
+              if (!dev.isNull()) {
+                  QAudioFormat fmt;
+                  fmt.setSampleRate(48000);
+                  fmt.setChannelCount(2);
+                  fmt.setSampleFormat(QAudioFormat::Float);
+                  if (!dev.isFormatSupported(fmt)) {
+                      fmt.setSampleFormat(QAudioFormat::Int16);
+                      if (!dev.isFormatSupported(fmt)) {
+                          fmt = dev.preferredFormat();
+                      }
+                  }
+                  QAudioSink sink(dev, fmt);
+                  qInfo() << "QAudioSink created OK:"
+                          << "rate=" << fmt.sampleRate()
+                          << "ch=" << fmt.channelCount()
+                          << "fmt=" << fmt.sampleFormat();
+              } else {
+                  qInfo() << "No physical audio output in CI VM; backend initialized cleanly.";
+              }
+              return 0;
+          }
+          CPPEOF
+
+          clang++ -std=c++20 -mmacosx-version-min=13.0 \
+            -F "$QT_LIBS" \
+            -I "$QT_LIBS/QtCore.framework/Headers" \
+            -I "$QT_LIBS/QtMultimedia.framework/Headers" \
+            -c /tmp/mm_probe.cpp -o /tmp/mm_probe.o
+
+          clang++ -mmacosx-version-min=13.0 /tmp/mm_probe.o \
+            -F "$APP/Contents/Frameworks" \
+            -framework QtCore -framework QtMultimedia \
+            -Wl,-rpath,@executable_path/../Frameworks \
+            -o "$APP/Contents/MacOS/_mm_probe"
+          codesign --force --sign - "$APP/Contents/MacOS/_mm_probe"
+
+          env -i HOME="$HOME" USER="$USER" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            DYLD_PRINT_LIBRARIES=1 QT_DEBUG_PLUGINS=1 QT_LOGGING_RULES="qt.multimedia*=true" \
+            "$APP/Contents/MacOS/_mm_probe" > /tmp/mm_probe.log 2>&1 || {
+              cat /tmp/mm_probe.log
+              exit 1
+            }
+
+          grep -E "(Library paths|Audio output|QAudioSink|No physical audio|darwinmediaplugin|multimedia)" /tmp/mm_probe.log || true
+          if ! grep -q "DeepDive.app/Contents/PlugIns/multimedia/libdarwinmediaplugin.dylib" /tmp/mm_probe.log; then
+            echo "ERROR: libdarwinmediaplugin.dylib was NOT loaded from DeepDive.app!"
+            cat /tmp/mm_probe.log
+            exit 1
+          fi
+          if grep -qiE "(No QtMultimedia backends found|Cannot load library|using dummy)" /tmp/mm_probe.log; then
+            echo "ERROR: QtMultimedia backend failed or fell back to dummy!"
+            cat /tmp/mm_probe.log
+            exit 1
+          fi
+          if grep -E "^dyld\[.*\].*(/Users/|/opt/homebrew/|/usr/local/)" /tmp/mm_probe.log; then
+            echo "ERROR: _mm_probe loaded a library outside DeepDive.app!"
+            exit 1
+          fi
+
+          # 6. Smoke-запуск самого DeepDive.app в чистом окружении (проверка старта dyld + QtOpenGLWidgets + Cocoa)
+          echo "=== Live launch smoke test of DeepDive.app ==="
+          rm -f "$APP/Contents/MacOS/_mm_probe"
+          env -i HOME="$HOME" USER="$USER" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \
+            DYLD_PRINT_LIBRARIES=1 QT_DEBUG_PLUGINS=1 \
+            "$APP/Contents/MacOS/DeepDive" > /tmp/app_smoke.log 2>&1 &
+          APP_PID=$!
+          sleep 4
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "DeepDive launched and stayed alive for 4s without crashing."
+            kill "$APP_PID" 2>/dev/null || true
+            wait "$APP_PID" 2>/dev/null || true
+          else
+            set +e
+            wait "$APP_PID"
+            APP_RC=$?
+            set -e
+            echo "ERROR: DeepDive exited prematurely with code $APP_RC"
+            cat /tmp/app_smoke.log
+            exit 1
+          fi
+
+          if ! grep -q "DeepDive.app/Contents/Frameworks/QtOpenGLWidgets.framework" /tmp/app_smoke.log; then
+            echo "ERROR: QtOpenGLWidgets.framework was not loaded from DeepDive.app!"
+            cat /tmp/app_smoke.log
+            exit 1
+          fi
+          if ! grep -q "DeepDive.app/Contents/PlugIns/platforms/libqcocoa.dylib" /tmp/app_smoke.log; then
+            echo "ERROR: libqcocoa.dylib was not loaded from DeepDive.app!"
+            cat /tmp/app_smoke.log
+            exit 1
+          fi
+          if grep -E "^dyld\[.*\].*(/Users/|/opt/homebrew/|/usr/local/)" /tmp/app_smoke.log; then
+            echo "ERROR: DeepDive loaded a library outside DeepDive.app!"
+            exit 1
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
