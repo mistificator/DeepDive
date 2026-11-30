@@ -15,6 +15,7 @@
 
 class DeepDiveEngine;
 class DeepDiveRender;
+class PauseMenuOverlay;
 class QLabel;
 class QProgressBar;
 
@@ -57,6 +58,26 @@ private:
     void startAsyncWorldLoad(uint32_t seed, bool generateRockTex, bool probeAdapters = false);
     void tryFinishLoading();
     void applyNativeWindowIcon();
+    void createPauseMenuOverlay();
+    void createPhotoHintOverlay();
+    void updatePhotoHintGeometry();
+    void enterPauseMenu();
+    void resumeFromPauseMenu();
+    void enterPhotoMode();
+    void exitPhotoModeToMenu();
+    void savePhotoScreenshot();
+
+    enum class AppMode {
+        Playing,
+        PausedMenu,
+        PhotoMode
+    };
+
+    AppMode           m_appMode          = AppMode::Playing;
+    PauseMenuOverlay* m_pauseMenu        = nullptr;
+    QLabel*           m_photoHintLabel   = nullptr;
+    bool              m_photoHintVisible = true;
+    float             m_menuStickCooldown = 0.0f;
 
     bool m_nativeIconApplied = false;
 

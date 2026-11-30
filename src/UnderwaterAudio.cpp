@@ -8,6 +8,16 @@
 namespace {
 constexpr float PI     = 3.14159265358979323846f;
 constexpr float TWO_PI = 6.28318530717958647692f;
+
+constexpr float kStartFadeInSec  = 0.75f;
+constexpr float kResumeFadeInSec = 0.42f;
+constexpr float kPauseFadeOutSec = 0.28f;
+constexpr float kMuteFadeSec     = 0.22f;
+
+inline float smoothFadeCurve(float x) {
+    const float t = std::clamp(x, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
 }
 
 UnderwaterSynthDevice::UnderwaterSynthDevice(const QAudioFormat& format, QObject* parent)
@@ -40,6 +50,10 @@ void UnderwaterSynthDevice::setMasterVolume(float volume) {
 
 void UnderwaterSynthDevice::setMuted(bool muted) {
     m_muted.store(muted, std::memory_order_relaxed);
+}
+
+void UnderwaterSynthDevice::setPaused(bool paused) {
+    m_paused.store(paused, std::memory_order_relaxed);
 }
 
 void UnderwaterSynthDevice::triggerWhaleCall() {
@@ -174,7 +188,19 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     const int framesToRender = static_cast<int>(maxlen) / frameBytes;
     if (framesToRender <= 0) return 0;
 
-    const float dt = 1.0f / static_cast<float>(m_sampleRate);
+    const float dt       = 1.0f / static_cast<float>(m_sampleRate);
+    const bool  isPaused = m_paused.load(std::memory_order_relaxed);
+    const bool  isMuted  = m_muted.load(std::memory_order_relaxed);
+
+    // Если пауза активна и затухание уже завершено — полностью замораживаем DSP
+    if (isPaused && m_pauseRamp <= 0.0f) {
+        m_manualWhaleReq.store(false, std::memory_order_relaxed);
+        m_splashReqType.store(0, std::memory_order_relaxed);
+        const qint64 totalBytes = static_cast<qint64>(framesToRender) * frameBytes;
+        std::memset(data, 0, static_cast<size_t>(totalBytes));
+        return totalBytes;
+    }
+
     const float targetDepth       = m_depthFactor.load(std::memory_order_relaxed);
     const float targetSpeed       = m_swimSpeed.load(std::memory_order_relaxed);
     const int   biomeIdx          = m_biomeIndex.load(std::memory_order_relaxed);
@@ -183,21 +209,25 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     const float targetDiverActive = m_diverActive.load(std::memory_order_relaxed);
     const bool  diverExhalingNow  = (m_diverExhaling.load(std::memory_order_relaxed) != 0);
     const float diverBreathPh     = m_diverBreathPhase.load(std::memory_order_relaxed);
-    const float targetVol         = m_muted.load(std::memory_order_relaxed)
-                                ? 0.0f
-                                : m_masterVolume.load(std::memory_order_relaxed);
+    const float targetMasterVol   = m_masterVolume.load(std::memory_order_relaxed);
 
-    if (m_manualWhaleReq.exchange(false, std::memory_order_relaxed)) {
-        startWhaleCall();
-    }
+    if (isPaused) {
+        m_manualWhaleReq.store(false, std::memory_order_relaxed);
+        m_splashReqType.store(0, std::memory_order_relaxed);
+    } else {
+        if (m_manualWhaleReq.exchange(false, std::memory_order_relaxed)) {
+            startWhaleCall();
+        }
 
-    const int splashReq = m_splashReqType.exchange(0, std::memory_order_acquire);
-    if (splashReq != 0) {
-        const float splashInt = m_splashReqIntensity.load(std::memory_order_relaxed);
-        startSplash(splashReq == 1, splashInt);
+        const int splashReq = m_splashReqType.exchange(0, std::memory_order_acquire);
+        if (splashReq != 0) {
+            const float splashInt = m_splashReqIntensity.load(std::memory_order_relaxed);
+            startSplash(splashReq == 1, splashInt);
+        }
     }
 
     // Резкий (~35 мс) безщелчковый кроссфейд между подводным и воздушным миксом
+    const float volSmoothAlpha   = 1.0f - std::exp(-dt / 0.050f);
     const float airSmoothAlpha   = 1.0f - std::exp(-dt / 0.035f);
     const float tsSmoothAlpha    = 1.0f - std::exp(-dt / 0.080f);
     const float scubaSmoothAlpha = 1.0f - std::exp(-dt / 0.055f);
@@ -213,12 +243,36 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     char* outPtr = data;
 
     for (int f = 0; f < framesToRender; ++f) {
+        // Плавная огибающая запуска/паузы и заморозка DSP в момент выхода в ноль
+        if (isPaused) {
+            m_pauseRamp = std::max(0.0f, m_pauseRamp - dt / kPauseFadeOutSec);
+            if (m_pauseRamp <= 0.0f) {
+                const int remainingFrames = framesToRender - f;
+                std::memset(outPtr, 0,
+                            static_cast<size_t>(remainingFrames) * static_cast<size_t>(frameBytes));
+                break;
+            }
+        } else if (m_pauseRamp < 1.0f) {
+            const float fadeInSec = m_hasFadedInOnce ? kResumeFadeInSec : kStartFadeInSec;
+            m_pauseRamp = std::min(1.0f, m_pauseRamp + dt / fadeInSec);
+            if (m_pauseRamp >= 1.0f) {
+                m_hasFadedInOnce = true;
+            }
+        }
+
+        // Плавная огибающая Mute / Unmute
+        if (isMuted) {
+            m_muteRamp = std::max(0.0f, m_muteRamp - dt / kMuteFadeSec);
+        } else if (m_muteRamp < 1.0f) {
+            m_muteRamp = std::min(1.0f, m_muteRamp + dt / kMuteFadeSec);
+        }
+
         m_dspTime += dt;
 
         // Плавная интерполяция параметров без щелчков
         m_smoothDepth     += (targetDepth     - m_smoothDepth)     * 0.0005f;
         m_smoothSpeed     += (targetSpeed     - m_smoothSpeed)     * 0.0008f;
-        m_smoothVol       += (targetVol       - m_smoothVol)       * 0.0015f;
+        m_smoothVol       += (targetMasterVol - m_smoothVol)       * volSmoothAlpha;
         m_smoothAir       += (targetAir       - m_smoothAir)       * airSmoothAlpha;
         m_smoothTimeScale += (targetTimeScale - m_smoothTimeScale) * tsSmoothAlpha;
 
@@ -602,9 +656,10 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
             }
         }
 
-        // Финальное сведение двух сред + мягкое насыщение (tanh-лимитер)
-        float mixL = (underwaterBusL * uwMix + airBusL * airMix + splashBusL) * m_smoothVol;
-        float mixR = (underwaterBusR * uwMix + airBusR * airMix + splashBusR) * m_smoothVol;
+        // Финальное сведение двух сред + плавная огибающая запуска/паузы/mute + tanh-лимитер
+        const float finalGain = m_smoothVol * smoothFadeCurve(m_muteRamp) * smoothFadeCurve(m_pauseRamp);
+        float mixL = (underwaterBusL * uwMix + airBusL * airMix + splashBusL) * finalGain;
+        float mixR = (underwaterBusR * uwMix + airBusR * airMix + splashBusR) * finalGain;
 
         mixL = std::tanh(mixL);
         mixR = std::tanh(mixR);
@@ -628,7 +683,8 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
 // UnderwaterAudioEngine
 // ============================================================================
 
-UnderwaterAudioEngine::UnderwaterAudioEngine(QObject* parent) : QObject(parent) {
+UnderwaterAudioEngine::UnderwaterAudioEngine(QObject* parent, bool startPaused)
+    : QObject(parent), m_paused(startPaused) {
     QAudioDevice dev = QMediaDevices::defaultAudioOutput();
     if (dev.isNull()) return;
 
@@ -645,6 +701,7 @@ UnderwaterAudioEngine::UnderwaterAudioEngine(QObject* parent) : QObject(parent) 
     }
 
     m_synthDevice = new UnderwaterSynthDevice(fmt, this);
+    m_synthDevice->setPaused(m_paused);
     m_synthDevice->open(QIODevice::ReadOnly);
 
     m_audioSink = new QAudioSink(dev, fmt, this);
@@ -669,6 +726,12 @@ void UnderwaterAudioEngine::updateState(float camY, float swimSpeed, int biomeIn
 
 void UnderwaterAudioEngine::setDiverBreathing(bool active, bool exhaling, float breathPhase) {
     if (m_synthDevice) m_synthDevice->setDiverBreathing(active, exhaling, breathPhase);
+}
+
+void UnderwaterAudioEngine::setPaused(bool paused) {
+    if (m_paused == paused) return;
+    m_paused = paused;
+    if (m_synthDevice) m_synthDevice->setPaused(m_paused);
 }
 
 void UnderwaterAudioEngine::toggleMute() {

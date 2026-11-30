@@ -144,6 +144,10 @@ public:
     const char* biomeName() const;
     BiomeVisuals biomeVisuals() const;
 
+    void enterPhotoMode();
+    void exitPhotoMode();
+    void updatePhotoCamera(float dt, const EngineInput& input);
+
 private:
     enum class WhaleState {
         Cruising,
@@ -328,4 +332,9 @@ private:
 
     // Reusable scratch buffer for fish spatial hash (zero per-frame allocations)
     std::vector<int> m_fishHashNext;
+
+    bool      m_photoModeActive   = false;
+    QVector3D m_savedPhotoCamPos;
+    float     m_savedPhotoYaw     = 0.0f;
+    float     m_savedPhotoPitch   = 0.0f;
 };

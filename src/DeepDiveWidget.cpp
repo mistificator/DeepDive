@@ -2,8 +2,11 @@
 #include "AppIcon.h"
 #include "DeepDiveEngine.h"
 #include "DeepDiveRender.h"
+#include "PauseMenuOverlay.h"
 #include "WorldGenerator.h"
 #include <QCursor>
+#include <QDateTime>
+#include <QDir>
 #include <QFocusEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -14,6 +17,7 @@
 #include <QProgressBar>
 #include <QResizeEvent>
 #include <QShowEvent>
+#include <QStandardPaths>
 #include <QStyleHints>
 #include <QtGlobal>
 #include <QVBoxLayout>
@@ -141,6 +145,8 @@ DeepDiveWidget::DeepDiveWidget(std::vector<AdapterCapability> adapters, QWidget*
 
     applySystemColorSchemeBackground();
     createHudOverlay();
+    createPhotoHintOverlay();
+    createPauseMenuOverlay();
     createLoadingOverlay();
 
     connect(&m_timer, &QTimer::timeout, this, QOverload<>::of(&DeepDiveWidget::update));
@@ -217,7 +223,7 @@ void DeepDiveWidget::setHudVisible(bool visible) {
     m_hudVisible = visible;
     if (!m_hudLabel) return;
 
-    if (m_hudVisible && m_worldReady && !m_isLoading) {
+    if (m_hudVisible && m_worldReady && !m_isLoading && m_appMode == AppMode::Playing) {
         updateHudGeometry();
         m_lastHudUpdateNs = 0;
         updateHudOverlay();
@@ -491,7 +497,7 @@ void DeepDiveWidget::runNextInitStep() {
     case 6:
         setStatus("Initializing audio system...");
         if (!m_audioEngine) {
-            m_audioEngine = new UnderwaterAudioEngine(this);
+            m_audioEngine = new UnderwaterAudioEngine(this, /*startPaused=*/true);
         }
         break;
 
@@ -521,8 +527,19 @@ void DeepDiveWidget::startAsyncWorldLoad(uint32_t seed, bool generateRockTex, bo
     m_pendingMouseYawDelta = 0.0f;
     m_pendingMousePitchDelta = 0.0f;
     setMouseCapture(false);
+    m_gamepad.stopRumble();
+
+    if (m_audioEngine) {
+        m_audioEngine->setPaused(true);
+    }
     if (m_hudLabel) {
         m_hudLabel->hide();
+    }
+    if (m_photoHintLabel) {
+        m_photoHintLabel->hide();
+    }
+    if (m_pauseMenu) {
+        m_pauseMenu->hide();
     }
     setLoadingOverlayVisible(true, generateRockTex
                                        ? "Generating underwater world and textures..."
@@ -578,6 +595,8 @@ void DeepDiveWidget::tryFinishLoading() {
 
     m_worldReady = true;
     m_isLoading = false;
+    m_appMode = AppMode::Playing;
+    m_userReleasedMouse = false;
     m_lastFrameNs = 0;
     m_fpsWindowStartNs = 0;
     m_fpsFrameCount = 0;
@@ -587,8 +606,18 @@ void DeepDiveWidget::tryFinishLoading() {
     if (m_hudVisible) {
         setHudVisible(true);
     }
+
+    if (m_audioEngine) {
+        m_audioEngine->updateState(m_engine->cameraPosition().y(),
+                                   0.0f,
+                                   m_engine->audioBiomeIndex(),
+                                   m_engine->isCameraAboveWater(),
+                                   m_engine->timeScale());
+        m_audioEngine->setPaused(false);
+    }
+
     m_timer.start(0);
-    if (!m_userReleasedMouse && isActiveWindow()) {
+    if (isActiveWindow()) {
         setMouseCapture(true);
     }
     update();
@@ -629,10 +658,187 @@ void DeepDiveWidget::applyNativeWindowIcon() {
 #endif
 }
 
+void DeepDiveWidget::createPauseMenuOverlay() {
+    m_pauseMenu = new PauseMenuOverlay(this);
+    m_pauseMenu->setGeometry(rect());
+
+    connect(m_pauseMenu, &PauseMenuOverlay::resumeRequested,
+            this, &DeepDiveWidget::resumeFromPauseMenu);
+    connect(m_pauseMenu, &PauseMenuOverlay::photoModeRequested,
+            this, &DeepDiveWidget::enterPhotoMode);
+    connect(m_pauseMenu, &PauseMenuOverlay::exitRequested,
+            this, [this]() {
+                if (QWidget* win = window()) {
+                    win->close();
+                } else {
+                    close();
+                }
+            });
+}
+
+void DeepDiveWidget::createPhotoHintOverlay() {
+    m_photoHintLabel = new QLabel(this);
+    m_photoHintLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_photoHintLabel->setAttribute(Qt::WA_StyledBackground, true);
+    m_photoHintLabel->setFocusPolicy(Qt::NoFocus);
+    m_photoHintLabel->setAlignment(Qt::AlignCenter);
+    m_photoHintLabel->setStyleSheet(
+        "QLabel {"
+        "  background-color: rgba(5, 22, 32, 175);"
+        "  color: rgba(215, 245, 255, 235);"
+        "  border: 1px solid rgba(105, 215, 235, 95);"
+        "  border-radius: 6px;"
+        "  font-family: 'Segoe UI';"
+        "  font-size: 12px;"
+        "  font-weight: 600;"
+        "  padding: 6px 16px;"
+        "}"
+        );
+    m_photoHintLabel->setText(
+        "PHOTO MODE (WORLD PAUSED)  |  [WASD / Sticks] Move  [Space/Ctrl] Up/Down  "
+        "[Shift] Fast  [F12] Screenshot  [`] Hide UI  [Esc / Start] Menu"
+        );
+    updatePhotoHintGeometry();
+    m_photoHintLabel->hide();
+}
+
+void DeepDiveWidget::updatePhotoHintGeometry() {
+    if (!m_photoHintLabel) return;
+    const int barW = std::min(width() - 40, 860);
+    const int barH = 34;
+    m_photoHintLabel->setGeometry((width() - barW) / 2, height() - barH - 18, barW, barH);
+}
+
+void DeepDiveWidget::enterPauseMenu() {
+    if (!m_worldReady || m_isLoading) return;
+
+    if (m_appMode == AppMode::PhotoMode) {
+        m_engine->exitPhotoMode();
+    }
+
+    m_appMode = AppMode::PausedMenu;
+    m_pressedKeys.clear();
+    m_pendingMouseYawDelta = 0.0f;
+    m_pendingMousePitchDelta = 0.0f;
+    m_userReleasedMouse = true;
+    setMouseCapture(false);
+    m_gamepad.stopRumble();
+
+    if (m_audioEngine) {
+        m_audioEngine->setPaused(true);
+    }
+
+    if (m_hudLabel) m_hudLabel->hide();
+    if (m_photoHintLabel) m_photoHintLabel->hide();
+
+    if (m_pauseMenu) {
+        m_pauseMenu->setGeometry(rect());
+        m_pauseMenu->openMainMenu();
+    }
+}
+
+void DeepDiveWidget::resumeFromPauseMenu() {
+    if (m_appMode == AppMode::PhotoMode) {
+        m_engine->exitPhotoMode();
+    }
+
+    m_appMode = AppMode::Playing;
+    m_pressedKeys.clear();
+    m_pendingMouseYawDelta = 0.0f;
+    m_pendingMousePitchDelta = 0.0f;
+    m_userReleasedMouse = false;
+
+    if (m_pauseMenu) m_pauseMenu->hide();
+    if (m_photoHintLabel) m_photoHintLabel->hide();
+    if (m_hudVisible) setHudVisible(true);
+
+    if (m_audioEngine) {
+        m_audioEngine->setPaused(false);
+    }
+
+    if (isActiveWindow()) {
+        setMouseCapture(true);
+    }
+}
+
+void DeepDiveWidget::enterPhotoMode() {
+    if (!m_worldReady || m_isLoading) return;
+
+    m_appMode = AppMode::PhotoMode;
+    m_pressedKeys.clear();
+    m_pendingMouseYawDelta = 0.0f;
+    m_pendingMousePitchDelta = 0.0f;
+    m_userReleasedMouse = false;
+    m_gamepad.stopRumble();
+
+    if (m_audioEngine) {
+        m_audioEngine->setPaused(true);
+    }
+
+    m_engine->enterPhotoMode();
+
+    if (m_pauseMenu) m_pauseMenu->hide();
+    if (m_hudLabel) m_hudLabel->hide();
+
+    if (m_photoHintLabel) {
+        m_photoHintVisible = true;
+        updatePhotoHintGeometry();
+        m_photoHintLabel->show();
+        m_photoHintLabel->raise();
+    }
+
+    if (isActiveWindow()) {
+        setMouseCapture(true);
+    }
+}
+
+void DeepDiveWidget::exitPhotoModeToMenu() {
+    if (m_appMode != AppMode::PhotoMode) return;
+    enterPauseMenu();
+}
+
+void DeepDiveWidget::savePhotoScreenshot() {
+    if (m_appMode != AppMode::PhotoMode) return;
+
+    const bool wasHintVisible = m_photoHintLabel && m_photoHintLabel->isVisible();
+    if (wasHintVisible) m_photoHintLabel->hide();
+
+    const QImage shot = grabFramebuffer();
+
+    if (wasHintVisible) {
+        m_photoHintLabel->show();
+        m_photoHintLabel->raise();
+    }
+
+    QString dirPath = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+    if (dirPath.isEmpty()) dirPath = QDir::currentPath();
+    QDir().mkpath(dirPath + "/DeepDive");
+
+    const QString fileName = QString("%1/DeepDive/DeepDive_%2.png")
+                                 .arg(dirPath, QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+    if (shot.save(fileName) && m_photoHintLabel) {
+        const QString defaultText = m_photoHintLabel->text();
+        m_photoHintLabel->setText(QString("Screenshot saved: %1").arg(fileName));
+        QTimer::singleShot(2200, this, [this, defaultText]() {
+            if (m_photoHintLabel && m_appMode == AppMode::PhotoMode) {
+                m_photoHintLabel->setText(defaultText);
+            }
+        });
+    }
+}
+
 void DeepDiveWidget::showEvent(QShowEvent* event) {
     QOpenGLWidget::showEvent(event);
     applyNativeWindowIcon();
     updateHudGeometry();
+    updatePhotoHintGeometry();
+    if (m_pauseMenu) {
+        m_pauseMenu->setGeometry(rect());
+        if (m_pauseMenu->isVisible()) {
+            m_pauseMenu->refreshLogo(devicePixelRatioF());
+            m_pauseMenu->raise();
+        }
+    }
     if (m_loadingOverlay) {
         m_loadingOverlay->setGeometry(rect());
         if (m_loadingOverlay->isVisible()) {
@@ -645,6 +851,10 @@ void DeepDiveWidget::showEvent(QShowEvent* event) {
 void DeepDiveWidget::resizeEvent(QResizeEvent* event) {
     QOpenGLWidget::resizeEvent(event);
     updateHudGeometry();
+    updatePhotoHintGeometry();
+    if (m_pauseMenu) {
+        m_pauseMenu->setGeometry(rect());
+    }
     if (m_loadingOverlay) {
         m_loadingOverlay->setGeometry(rect());
     }
@@ -677,12 +887,117 @@ void DeepDiveWidget::paintGL() {
 
     const float dt = std::min(rawDt, 0.05f);
 
-    // Poll gamepad and dispatch discrete controller actions
+    // Poll gamepad in all modes (Playing / PausedMenu / PhotoMode)
     const GamepadState gp = m_gamepad.poll(dt);
     m_gamepadConnected = gp.connected;
     m_gamepadIsXInput = gp.isXInput;
 
+    // --- 1. PAUSED MENU MODE (world & audio frozen) ---
+    if (m_appMode == AppMode::PausedMenu) {
+        if (m_menuStickCooldown > 0.0f) {
+            m_menuStickCooldown = std::max(0.0f, m_menuStickCooldown - dt);
+        }
+
+        if (gp.connected && m_pauseMenu) {
+            if (gp.toggleMenu) {
+                resumeFromPauseMenu();
+            } else if (gp.menuBack) {
+                m_pauseMenu->handleBack();
+            } else if (gp.menuConfirm) {
+                m_pauseMenu->activateSelected();
+            } else {
+                int navY = 0;
+                int navX = 0;
+                if (gp.volumeUp)      navY = -1;
+                if (gp.volumeDown)    navY =  1;
+                if (gp.toggleShadows || gp.tabPrev) navX = -1;
+                if (gp.toggleMute    || gp.tabNext) navX =  1;
+
+                if (navY == 0 && m_menuStickCooldown <= 0.0f) {
+                    if (gp.moveY > 0.55f)       { navY = -1; m_menuStickCooldown = 0.22f; }
+                    else if (gp.moveY < -0.55f) { navY =  1; m_menuStickCooldown = 0.22f; }
+                }
+                if (navX == 0 && m_menuStickCooldown <= 0.0f) {
+                    if (gp.moveX < -0.55f)      { navX = -1; m_menuStickCooldown = 0.22f; }
+                    else if (gp.moveX > 0.55f)  { navX =  1; m_menuStickCooldown = 0.22f; }
+                }
+
+                if (navY != 0) m_pauseMenu->navigateVertical(navY);
+                if (navX != 0) m_pauseMenu->navigateHorizontal(navX);
+            }
+        }
+
+        const qreal dpr = devicePixelRatioF();
+        const int physW = std::max(64, int(width() * dpr));
+        const int physH = std::max(64, int(height() * dpr));
+        m_render->render(*m_engine, physW, physH, defaultFramebufferObject());
+        return;
+    }
+
+    // --- 2. PHOTO MODE (world & audio frozen, free camera active) ---
+    if (m_appMode == AppMode::PhotoMode) {
+        if (gp.connected) {
+            if (gp.toggleMenu || gp.menuBack) {
+                exitPhotoModeToMenu();
+                const qreal dpr = devicePixelRatioF();
+                m_render->render(*m_engine,
+                                 std::max(64, int(width() * dpr)),
+                                 std::max(64, int(height() * dpr)),
+                                 defaultFramebufferObject());
+                return;
+            }
+            if (gp.toggleHud && m_photoHintLabel) {
+                m_photoHintVisible = !m_photoHintVisible;
+                m_photoHintLabel->setVisible(m_photoHintVisible);
+            }
+            if (gp.menuConfirm) {
+                savePhotoScreenshot();
+            }
+        }
+
+        EngineInput photoInput;
+        photoInput.yawDelta   = m_pendingMouseYawDelta;
+        photoInput.pitchDelta = m_pendingMousePitchDelta;
+        m_pendingMouseYawDelta   = 0.0f;
+        m_pendingMousePitchDelta = 0.0f;
+
+        if (m_pressedKeys.contains(Qt::Key_W))       photoInput.moveForward += 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_S))       photoInput.moveForward -= 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_D))       photoInput.moveRight   += 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_A))       photoInput.moveRight   -= 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_Space))   photoInput.moveUp      += 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_Control)) photoInput.moveUp      -= 1.0f;
+        photoInput.sprint = m_pressedKeys.contains(Qt::Key_Shift);
+
+        if (gp.connected) {
+            photoInput.yawDelta    += gp.lookX * 2.15f * dt;
+            photoInput.pitchDelta  += gp.lookY * 1.65f * dt;
+            photoInput.moveForward += gp.moveY;
+            photoInput.moveRight   += gp.moveX;
+            photoInput.moveUp      += gp.vertical;
+            photoInput.sprint       = photoInput.sprint || gp.sprint;
+        }
+
+        m_engine->updatePhotoCamera(dt, photoInput);
+
+        const qreal dpr = devicePixelRatioF();
+        const int physW = std::max(64, int(width() * dpr));
+        const int physH = std::max(64, int(height() * dpr));
+        m_render->render(*m_engine, physW, physH, defaultFramebufferObject());
+        return;
+    }
+
+    // --- 3. NORMAL PLAYING MODE ---
     if (gp.connected) {
+        if (gp.toggleMenu) {
+            enterPauseMenu();
+            const qreal dpr = devicePixelRatioF();
+            m_render->render(*m_engine,
+                             std::max(64, int(width() * dpr)),
+                             std::max(64, int(height() * dpr)),
+                             defaultFramebufferObject());
+            return;
+        }
         if (gp.cycleCamera)     { m_engine->cycleCameraMode();   m_lastHudUpdateNs = 0; }
         if (gp.toggleBiome)     { m_engine->cycleBiome();        m_lastHudUpdateNs = 0; }
         if (gp.togglePostFx)    { m_render->togglePostProcess(); m_lastHudUpdateNs = 0; }
@@ -696,14 +1011,6 @@ void DeepDiveWidget::paintGL() {
             m_engine->summonWhaleNearPlayer();
             if (m_audioEngine) m_audioEngine->triggerWhaleCall();
             m_gamepad.triggerRumble(0.42f, 0.14f, 0.35f);
-        }
-        if (gp.regenWorld) {
-            m_seed += 17u;
-            startAsyncWorldLoad(m_seed, false);
-            m_render->clearScreen(static_cast<float>(m_windowBgColor.redF()),
-                                  static_cast<float>(m_windowBgColor.greenF()),
-                                  static_cast<float>(m_windowBgColor.blueF()));
-            return;
         }
     }
 
@@ -804,20 +1111,60 @@ void DeepDiveWidget::keyPressEvent(QKeyEvent* event) {
         return;
     }
 
+    if (!m_worldReady || m_isLoading) {
+        return;
+    }
+
+    // --- ESC handling across all modes ---
     if (key == Qt::Key_Escape) {
         if (!event->isAutoRepeat()) {
-            if (m_mouseCaptured) {
-                m_userReleasedMouse = true;
-                setMouseCapture(false);
-            } else {
-                close();
+            if (m_appMode == AppMode::Playing) {
+                enterPauseMenu();
+            } else if (m_appMode == AppMode::PhotoMode) {
+                exitPhotoModeToMenu();
+            } else if (m_appMode == AppMode::PausedMenu && m_pauseMenu) {
+                m_pauseMenu->handleBack();
             }
         }
         event->accept();
         return;
     }
 
-    if (!m_worldReady || m_isLoading) {
+    // --- Keyboard navigation inside Pause Menu ---
+    if (m_appMode == AppMode::PausedMenu) {
+        if (m_pauseMenu && !event->isAutoRepeat()) {
+            if (key == Qt::Key_Up || key == Qt::Key_W) {
+                m_pauseMenu->navigateVertical(-1);
+            } else if (key == Qt::Key_Down || key == Qt::Key_S) {
+                m_pauseMenu->navigateVertical(1);
+            } else if (key == Qt::Key_Left || key == Qt::Key_A) {
+                m_pauseMenu->navigateHorizontal(-1);
+            } else if (key == Qt::Key_Right || key == Qt::Key_D || key == Qt::Key_Tab) {
+                m_pauseMenu->navigateHorizontal(1);
+            } else if (key == Qt::Key_Return || key == Qt::Key_Enter || key == Qt::Key_Space) {
+                m_pauseMenu->activateSelected();
+            }
+        }
+        event->accept();
+        return;
+    }
+
+    // --- Photo Mode hotkeys ---
+    if (m_appMode == AppMode::PhotoMode) {
+        m_pressedKeys.insert(key);
+        if (!event->isAutoRepeat()) {
+            const QString txt = event->text();
+            const bool isUiToggle = (key == Qt::Key_QuoteLeft || key == Qt::Key_AsciiTilde ||
+                                     txt == QLatin1String("`") || txt == QLatin1String("~") ||
+                                     (!txt.isEmpty() && (txt[0] == QChar(0x0451) || txt[0] == QChar(0x0401))));
+            if (isUiToggle && m_photoHintLabel) {
+                m_photoHintVisible = !m_photoHintVisible;
+                m_photoHintLabel->setVisible(m_photoHintVisible);
+            } else if (key == Qt::Key_F12) {
+                savePhotoScreenshot();
+            }
+        }
+        event->accept();
         return;
     }
 
@@ -903,15 +1250,11 @@ void DeepDiveWidget::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void DeepDiveWidget::mousePressEvent(QMouseEvent* event) {
-    if (!m_worldReady || m_isLoading) return;
-    if (event->button() == Qt::LeftButton && !m_mouseCaptured) {
-        m_userReleasedMouse = false;
-        setMouseCapture(true);
-    }
+    QOpenGLWidget::mousePressEvent(event);
 }
 
 void DeepDiveWidget::mouseMoveEvent(QMouseEvent* event) {
-    if (!m_worldReady || m_isLoading) return;
+    if (!m_worldReady || m_isLoading || m_appMode == AppMode::PausedMenu) return;
     if (!m_mouseCaptured) {
         if (!m_userReleasedMouse && isActiveWindow()) {
             setMouseCapture(true);
@@ -944,7 +1287,7 @@ void DeepDiveWidget::mouseReleaseEvent(QMouseEvent* event) {
 
 void DeepDiveWidget::focusInEvent(QFocusEvent* event) {
     QOpenGLWidget::focusInEvent(event);
-    if (m_worldReady && !m_isLoading && !m_userReleasedMouse) {
+    if (m_worldReady && !m_isLoading && m_appMode != AppMode::PausedMenu && !m_userReleasedMouse) {
         setMouseCapture(true);
     }
 }
@@ -954,5 +1297,9 @@ void DeepDiveWidget::focusOutEvent(QFocusEvent* event) {
     m_pressedKeys.clear();
     m_pendingMouseYawDelta = 0.0f;
     m_pendingMousePitchDelta = 0.0f;
-    setMouseCapture(false);
+    if (m_worldReady && !m_isLoading && m_appMode != AppMode::PausedMenu) {
+        enterPauseMenu();
+    } else {
+        setMouseCapture(false);
+    }
 }

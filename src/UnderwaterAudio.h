@@ -17,6 +17,7 @@ public:
     void setDiverBreathing(bool active, bool exhaling, float breathPhase);
     void setMasterVolume(float volume);
     void setMuted(bool muted);
+    void setPaused(bool paused);
     void triggerWhaleCall();
     void triggerSplash(bool exitingWater, float intensity);
 
@@ -106,11 +107,12 @@ private:
     std::atomic<float> m_diverBreathPhase{0.0f};
     std::atomic<float> m_masterVolume{0.75f};
     std::atomic<bool>  m_muted{false};
+    std::atomic<bool>  m_paused{false};
     std::atomic<bool>  m_manualWhaleReq{false};
     std::atomic<float> m_splashReqIntensity{0.8f};
     std::atomic<int>   m_splashReqType{0}; // 0=none, 1=breach exit, 2=splashdown enter
 
-    // Сглаженные DSP-состояния
+    // Сглаженные DSP-состояния и огибающие плавного запуска/паузы/mute
     float m_smoothDepth       = 0.5f;
     float m_smoothSpeed       = 0.0f;
     float m_smoothVol         = 0.75f;
@@ -119,6 +121,9 @@ private:
     float m_smoothDiverActive = 0.0f;
     float m_smoothInhaleEnv   = 0.0f;
     float m_smoothExhaleEnv   = 0.0f;
+    float m_pauseRamp         = 0.0f; // Всегда стартуем из тишины для плавного fade-in
+    float m_muteRamp          = 1.0f; // 1.0 = звук включён, 0.0 = mute
+    bool  m_hasFadedInOnce    = false;
     bool  m_prevDiverExhale   = false;
     bool  m_wasAboveWater     = false;
     double m_dspTime          = 0.0;
@@ -169,23 +174,26 @@ private:
 class UnderwaterAudioEngine : public QObject {
     Q_OBJECT
 public:
-    explicit UnderwaterAudioEngine(QObject* parent = nullptr);
+    explicit UnderwaterAudioEngine(QObject* parent = nullptr, bool startPaused = false);
     ~UnderwaterAudioEngine() override;
 
     void updateState(float camY, float swimSpeed, int biomeIndex,
                      bool aboveWater = false, float timeScale = 1.0f);
     void setDiverBreathing(bool active, bool exhaling, float breathPhase);
+    void setPaused(bool paused);
     void toggleMute();
     void adjustVolume(float delta);
     void triggerWhaleCall();
     void triggerSplash(bool exitingWater, float intensity);
 
+    bool isPaused() const { return m_paused; }
     bool isMuted() const { return m_muted; }
     float volume() const { return m_volume; }
 
 private:
     QAudioSink* m_audioSink = nullptr;
     UnderwaterSynthDevice* m_synthDevice = nullptr;
+    bool m_paused = false;
     bool m_muted = false;
     float m_volume = 0.75f;
 };

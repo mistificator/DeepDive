@@ -201,6 +201,8 @@ add_executable(DeepDive WIN32 MACOSX_BUNDLE
     src/DiverMeshGenerator.cpp
     src/HumanMeshGenerator.h
     src/HumanMeshGenerator.cpp
+    src/PauseMenuOverlay.h
+    src/PauseMenuOverlay.cpp
 
     .github/workflows/build-release.yml
 

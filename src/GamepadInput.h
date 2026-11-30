@@ -22,18 +22,24 @@ struct GamepadState {
     float vertical = 0.0f; // RT / R2 / A — up (+1), LT / L2 / B — down (-1)
     bool  sprint   = false; // RB / R1
 
-    // Rising-edge button presses
+    // Rising-edge gameplay actions
     bool toggleBiome     = false; // Y / Triangle
     bool togglePostFx    = false; // X / Square
     bool summonWhale     = false; // LB / L1
     bool cycleCamera     = false; // L3 (left stick click, matches C)
     bool toggleHud       = false; // Back / View / Share
-    bool regenWorld      = false; // Start / Menu / Options
+    bool toggleMenu      = false; // Start / Menu / Options (matches Esc)
     bool toggleWireframe = false; // R3 (right stick click, matches F)
     bool toggleShadows   = false; // D-Pad Left
     bool toggleMute      = false; // D-Pad Right
     bool volumeUp        = false; // D-Pad Up
     bool volumeDown      = false; // D-Pad Down
+
+    // Rising-edge UI / Menu navigation
+    bool menuConfirm     = false; // A / Cross
+    bool menuBack        = false; // B / Circle
+    bool tabPrev         = false; // LB / L1
+    bool tabNext         = false; // RB / R1
 };
 
 class GamepadInput {
@@ -79,7 +85,7 @@ public:
             }
         }
 
-        // 1. Primary path: XInput (Xbox / 8BitDo / Steam Input / DS4Windows)
+        // 1. Primary path: XInput
         if (m_fnGetState) {
             XInputStateRaw st{};
             int foundSlot = -1;
@@ -126,18 +132,23 @@ public:
                 out.summonWhale     = (pressed & 0x0100u) != 0; // LB
                 out.cycleCamera     = (pressed & 0x0040u) != 0; // L3
                 out.toggleHud       = (pressed & 0x0020u) != 0; // Back / View
-                out.regenWorld      = (pressed & 0x0010u) != 0; // Start / Menu
+                out.toggleMenu      = (pressed & 0x0010u) != 0; // Start / Menu
                 out.toggleWireframe = (pressed & 0x0080u) != 0; // R3
                 out.volumeUp        = (pressed & 0x0001u) != 0; // D-Pad Up
                 out.volumeDown      = (pressed & 0x0002u) != 0; // D-Pad Down
                 out.toggleShadows   = (pressed & 0x0004u) != 0; // D-Pad Left
                 out.toggleMute      = (pressed & 0x0008u) != 0; // D-Pad Right
+
+                out.menuConfirm     = (pressed & 0x1000u) != 0; // A
+                out.menuBack        = (pressed & 0x2000u) != 0; // B
+                out.tabPrev         = (pressed & 0x0100u) != 0; // LB
+                out.tabNext         = (pressed & 0x0200u) != 0; // RB
                 return out;
             }
             m_activeSlot = -1;
         }
 
-        // 2. Fallback path: Windows Multimedia (DirectInput / USB HID controllers)
+        // 2. Fallback path: Windows Multimedia (DirectInput / USB HID)
         if (m_fnJoyGetPosEx) {
             JoyInfoExRaw ji{};
             int foundWinmmSlot = -1;
@@ -196,7 +207,7 @@ public:
                 out.toggleBiome     = (pressed & (1u << 3))  != 0; // Triangle
                 out.summonWhale     = (pressed & (1u << 4))  != 0; // L1
                 out.toggleHud       = (pressed & (1u << 8))  != 0; // Share / Create
-                out.regenWorld      = (pressed & (1u << 9))  != 0; // Options
+                out.toggleMenu      = (pressed & (1u << 9))  != 0; // Options
                 out.cycleCamera     = (pressed & (1u << 10)) != 0; // L3
                 out.toggleWireframe = (pressed & (1u << 11)) != 0; // R3
 
@@ -204,6 +215,11 @@ public:
                 out.toggleMute      = (povPressed & 0x02u) != 0; // D-Pad Right
                 out.volumeDown      = (povPressed & 0x04u) != 0; // D-Pad Down
                 out.toggleShadows   = (povPressed & 0x08u) != 0; // D-Pad Left
+
+                out.menuConfirm     = (pressed & (1u << 1)) != 0; // Cross
+                out.menuBack        = (pressed & (1u << 2)) != 0; // Circle
+                out.tabPrev         = (pressed & (1u << 4)) != 0; // L1
+                out.tabNext         = (pressed & (1u << 5)) != 0; // R1
                 return out;
             }
             m_winmmSlot = -1;
@@ -221,6 +237,11 @@ public:
     void triggerRumble(float lowMotor, float highMotor, float durationSec) {
         setRumble(lowMotor, highMotor);
         m_rumbleTimer = std::max(m_rumbleTimer, durationSec);
+    }
+
+    void stopRumble() {
+        m_rumbleTimer = 0.0f;
+        setRumble(0.0f, 0.0f);
     }
 
     bool isConnected() const { return m_connected; }
@@ -244,12 +265,12 @@ private:
     }
 
     static uint8_t decodePovMask(uint32_t pov) {
-        if (pov >= 36000u) return 0u; // JOY_POVCENTERED (0xFFFF)
+        if (pov >= 36000u) return 0u;
         uint8_t mask = 0u;
-        if (pov <= 4500u || pov >= 31500u) mask |= 0x01u; // Up
-        if (pov >= 4500u  && pov <= 13500u) mask |= 0x02u; // Right
-        if (pov >= 13500u && pov <= 22500u) mask |= 0x04u; // Down
-        if (pov >= 22500u && pov <= 31500u) mask |= 0x08u; // Left
+        if (pov <= 4500u || pov >= 31500u) mask |= 0x01u;
+        if (pov >= 4500u  && pov <= 13500u) mask |= 0x02u;
+        if (pov >= 13500u && pov <= 22500u) mask |= 0x04u;
+        if (pov >= 22500u && pov <= 31500u) mask |= 0x08u;
         return mask;
     }
 

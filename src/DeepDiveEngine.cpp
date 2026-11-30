@@ -329,6 +329,42 @@ BiomeVisuals DeepDiveEngine::biomeVisuals() const {
     return v;
 }
 
+void DeepDiveEngine::enterPhotoMode() {
+    if (m_photoModeActive) return;
+    m_photoModeActive  = true;
+    m_savedPhotoCamPos = m_camPos; // текущая позиция камеры (включая 3rd-person)
+    m_savedPhotoYaw    = m_yaw;
+    m_savedPhotoPitch  = m_pitch;
+}
+
+void DeepDiveEngine::exitPhotoMode() {
+    if (!m_photoModeActive) return;
+    m_photoModeActive = false;
+    m_camPos       = m_savedPhotoCamPos;
+    m_yaw             = m_savedPhotoYaw;
+    m_pitch           = m_savedPhotoPitch;
+    // Пересчитайте view-матрицу, если она кешируется внутри DeepDiveEngine
+}
+
+void DeepDiveEngine::updatePhotoCamera(float dt, const EngineInput& input) {
+    if (!m_photoModeActive) return;
+
+    m_yaw   += input.yawDelta;
+    m_pitch  = std::clamp(m_pitch + input.pitchDelta, -1.52f, 1.52f);
+
+    const float cp = std::cos(m_pitch);
+    const QVector3D forward(std::sin(m_yaw) * cp, std::sin(m_pitch), -std::cos(m_yaw) * cp);
+    const QVector3D right = QVector3D::crossProduct(forward, QVector3D(0.0f, 1.0f, 0.0f)).normalized();
+    const QVector3D up(0.0f, 1.0f, 0.0f);
+
+    const float speed = input.sprint ? 26.0f : 11.0f;
+    QVector3D move = forward * input.moveForward + right * input.moveRight + up * input.moveUp;
+    if (move.lengthSquared() > 1.0f) {
+        move.normalize();
+    }
+    m_camPos += move * (speed * dt);
+}
+
 // ============================================================================
 // THIRD-PERSON AVATAR, MULTI-SPHERE HULL COLLISIONS & SPRING-ARM CAMERA
 // ============================================================================
