@@ -77,7 +77,7 @@ void main() {
 }
 )";
 
-// Split across 3 raw string literals to stay well below MSVC C2026 16KB single-literal limit
+// Split across 4 raw string literals to stay well below MSVC C2026 16KB single-literal limit
 #define DEEPDIVE_DIVER_FRAG_PART1 R"(
 in vec3  vWorldPos;
 in vec3  vNormal;
@@ -215,6 +215,114 @@ float aaStep(float sdf) {
 }
 )"
 
+#define DEEPDIVE_DIVER_FRAG_LOGO R"(
+float sdSegSq(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    vec2 d = pa - ba * h;
+    return dot(d, d);
+}
+
+float sdRoundBox2D(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Exact symmetric diving whale-fluke SDF matching AppIcon.h [0..100] coordinate space
+float sdWhaleFluke(vec2 p) {
+    vec2 q = vec2(abs(p.x - 50.0), p.y);
+    const int N = 16;
+    vec2 poly[N];
+    poly[0]  = vec2(0.00, 36.50);
+    poly[1]  = vec2(5.20, 32.78);
+    poly[2]  = vec2(11.26, 30.15);
+    poly[3]  = vec2(17.44, 28.81);
+    poly[4]  = vec2(23.22, 28.74);
+    poly[5]  = vec2(28.13, 29.87);
+    poly[6]  = vec2(31.50, 32.00);
+    poly[7]  = vec2(26.60, 36.61);
+    poly[8]  = vec2(19.77, 40.48);
+    poly[9]  = vec2(12.43, 42.98);
+    poly[10] = vec2(6.00, 44.50);
+    poly[11] = vec2(4.73, 48.52);
+    poly[12] = vec2(4.48, 55.02);
+    poly[13] = vec2(4.94, 61.77);
+    poly[14] = vec2(5.50, 68.00);
+    poly[15] = vec2(0.00, 68.00);
+
+    float d2 = 1e9;
+    float s  = 1.0;
+    for (int i = 0; i < N - 1; ++i) {
+        vec2 a = poly[i];
+        vec2 b = poly[i + 1];
+        d2 = min(d2, sdSegSq(q, a, b));
+
+        bool c1 = (q.y >= a.y);
+        bool c2 = (q.y <  b.y);
+        bool c3 = ((b.x - a.x) * (q.y - a.y) > (b.y - a.y) * (q.x - a.x));
+        if ((c1 && c2 && c3) || (!c1 && !c2 && !c3)) {
+            s = -s;
+        }
+    }
+    return s * sqrt(d2);
+}
+
+// Evaluates monochrome / suit-accent Deep Dive emblem in [0..100] space (y top-to-bottom).
+// Returns vec3(inkAlpha, highlightWeight, badgeInteriorMask).
+vec3 evalDeepDiveLogo(vec2 p, float pxW) {
+    float dBadge = sdRoundBox2D(p - vec2(50.0, 50.0), vec2(45.5, 45.5), 21.5);
+    float badgeInside = 1.0 - smoothstep(-pxW, pxW, dBadge);
+    float borderMask  = 1.0 - smoothstep(-pxW, pxW, abs(dBadge) - 1.75);
+
+    if (badgeInside < 0.001 && borderMask < 0.001) {
+        return vec3(0.0);
+    }
+
+    // Inner depth-gauge ring + 3 compass ticks
+    float dRing = abs(length(p - vec2(50.0, 48.0)) - 34.5) - 0.95;
+    float dTick = sqrt(min(
+        sdSegSq(p, vec2(50.0, 11.2), vec2(50.0, 16.0)),
+        min(sdSegSq(p, vec2(86.8, 48.0), vec2(82.0, 48.0)),
+            sdSegSq(p, vec2(13.2, 48.0), vec2(18.0, 48.0)))
+    )) - 0.95;
+    float ringMask = (1.0 - smoothstep(-pxW, pxW, min(dRing, dTick))) * badgeInside;
+
+    // Layered ocean waves in the lower third
+    float yBackWave  = 62.2 - 2.6 * sin((p.x - 10.0) * 0.115);
+    float yFrontWave = 73.0 + 2.8 * sin((p.x - 5.0)  * 0.112);
+
+    float backWaveFill   = smoothstep(yBackWave - pxW, yBackWave + pxW, p.y) * badgeInside;
+    float backWaveCrest  = (1.0 - smoothstep(-pxW, pxW, abs(p.y - yBackWave) - 1.15)) * badgeInside;
+    float frontWaveFill  = smoothstep(yFrontWave - pxW, yFrontWave + pxW, p.y) * badgeInside;
+    float frontWaveCrest = (1.0 - smoothstep(-pxW, pxW, abs(p.y - yFrontWave) - 1.60)) * badgeInside;
+
+    // Diving whale fluke (stem dives cleanly behind the back wave)
+    float dFluke    = sdWhaleFluke(p);
+    float flukeMask = (1.0 - smoothstep(-pxW, pxW, dFluke)) * (1.0 - backWaveFill * 0.92) * badgeInside;
+    float flukeHi   = clamp(1.0 - (p.y - 28.0) / 34.0, 0.0, 1.0);
+
+    // 4 bioluminescent bubbles
+    float dBub = min(
+        min(length(p - vec2(28.5, 51.0)) - 2.9, length(p - vec2(73.0, 48.0)) - 2.5),
+        min(length(p - vec2(64.5, 22.5)) - 2.1, length(p - vec2(35.5, 21.0)) - 1.8)
+    );
+    float bubMask = (1.0 - smoothstep(-pxW, pxW, dBub)) * badgeInside;
+
+    float waveTint = backWaveFill * (1.0 - frontWaveFill) * 0.24 + frontWaveFill * 0.12;
+    float ink = waveTint;
+    ink = max(ink, ringMask * 0.48 * (1.0 - backWaveFill * 0.70));
+    ink = max(ink, backWaveCrest * 0.58);
+    ink = max(ink, bubMask * 0.85);
+    ink = max(ink, borderMask * 0.86);
+    ink = max(ink, frontWaveCrest * 0.95);
+    ink = max(ink, flukeMask);
+
+    float hi = max(flukeMask * (0.35 + 0.65 * flukeHi), max(frontWaveCrest * 0.65, bubMask * 0.55));
+    return vec3(clamp(ink, 0.0, 1.0), clamp(hi, 0.0, 1.0), badgeInside);
+}
+)"
+
 #define DEEPDIVE_DIVER_FRAG_PART2 R"(
 void main() {
     vec3 N = (length(vNormal) > 0.0001) ? normalize(vNormal) : vec3(0.0, 1.0, 0.0);
@@ -247,6 +355,7 @@ void main() {
         vec3 bp = vBindPos * invScale;
         float ax = abs(bp.x);
         float outX = (bp.x >= 0.0) ? bindN.x : -bindN.x;
+        float bpPix = max(length(fwidth(bp.xy)), 0.00025);
 
         vec3 suitBase   = isFemale ? vec3(0.095, 0.098, 0.125) : vec3(0.090, 0.106, 0.134);
         vec3 suitPanel  = isFemale ? vec3(0.148, 0.145, 0.178) : vec3(0.138, 0.160, 0.196);
@@ -267,7 +376,8 @@ void main() {
             float yBotTaper = 1.0 - smoothstep(-0.435, -0.320, bp.y);
             float waistPinch = 0.045 * exp(-pow((bp.y - 0.165) / 0.115, 2.0));
             float chestGuard = smoothstep(0.19, 0.30, bp.y) * smoothstep(0.015, 0.085, bp.z) * 0.28;
-            float sideThresh = (isFemale ? 0.760 : 0.785) + waistPinch + chestGuard + 0.22 * yBotTaper + 0.18 * yTopTaper;            float sideEdge = outX - sideThresh;
+            float sideThresh = (isFemale ? 0.760 : 0.785) + waistPinch + chestGuard + 0.22 * yBotTaper + 0.18 * yTopTaper;
+            float sideEdge = outX - sideThresh;
             float sideCap  = min(0.452 - bp.y, bp.y + 0.440);
             float sideSDF  = min(sideEdge, sideCap * 4.5);
             float sideMask = aaStep(sideSDF);
@@ -300,6 +410,47 @@ void main() {
             surfaceCol   = mix(surfaceCol, padRubber, kpMask);
             accentFactor = combAccent;
             rubberFactor = kpMask;
+
+            // --- DEEP DIVE WETSUIT LOGOS (left chest small + centered back large) ---
+            vec3 logoRes = vec3(0.0);
+
+            // 1. Small left-chest logo (+X = diver's left, +Z = front).
+            // For the female diver, placed strictly on the upper inclined slope above the bust apex (y=0.352)
+            // and cleanly below the sternum strap (y=0.424), with rY foreshortening for the ~29 deg slope.
+            float frontMask = smoothstep(0.25, 0.55, bindN.z);
+            if (frontMask > 0.001) {
+                vec2 chestCenter = isFemale ? vec2(0.054, 0.400) : vec2(0.068, 0.392);
+                vec2 chestHalf   = isFemale ? vec2(0.0195, 0.0170) : vec2(0.0225, 0.0215);
+                vec2 cUV = (bp.xy - chestCenter) / chestHalf;
+                if (abs(cUV.x) < 1.12 && abs(cUV.y) < 1.12) {
+                    vec2 iconP = vec2(50.0 + cUV.x * 50.0, 50.0 - cUV.y * 50.0);
+                    float pxW = clamp(bpPix * (50.0 / chestHalf.x) * 0.90, 0.32, 3.2);
+                    logoRes = evalDeepDiveLogo(iconP, pxW) * frontMask;
+                }
+            }
+
+            // 2. Large centered back logo (x = 0, -Z = back, mirrored along X for rear view)
+            float backMask = smoothstep(-0.30, -0.60, bindN.z);
+            if (backMask > 0.001) {
+                vec2 backCenter = isFemale ? vec2(0.0, 0.315) : vec2(0.0, 0.310);
+                vec2 backHalf   = isFemale ? vec2(0.082, 0.082) : vec2(0.095, 0.095);
+                vec2 bUV = (bp.xy - backCenter) / backHalf;
+                if (abs(bUV.x) < 1.12 && abs(bUV.y) < 1.12) {
+                    vec2 iconP = vec2(50.0 - bUV.x * 50.0, 50.0 - bUV.y * 50.0);
+                    float pxW = clamp(bpPix * (50.0 / backHalf.x) * 0.90, 0.30, 3.2);
+                    vec3 backLogo = evalDeepDiveLogo(iconP, pxW) * backMask;
+                    if (backLogo.x > logoRes.x || backLogo.z > logoRes.z) {
+                        logoRes = max(logoRes, backLogo);
+                    }
+                }
+            }
+
+            if (logoRes.z > 0.001 || logoRes.x > 0.001) {
+                surfaceCol = mix(surfaceCol, suitBase * 0.84, logoRes.z * 0.45 * (1.0 - combAccent));
+                vec3 logoTint = mix(accentCol, accentHi, logoRes.y * 0.55);
+                surfaceCol   = mix(surfaceCol, logoTint, logoRes.x);
+                accentFactor = max(accentFactor, logoRes.x);
+            }
 
             float seamDist = min(min(abs(sideSDF) * 0.18, abs(yokeSDF)), min(abs(collarSDF), abs(kpSDF)));
             seamDarken = mix(0.76, 1.0, smoothstep(0.001, 0.008, seamDist));
@@ -496,10 +647,12 @@ void main() {
 inline const char* DiverFrag =
     "#version 330 core\n"
     DEEPDIVE_DIVER_FRAG_PART1
-        DEEPDIVE_DIVER_FRAG_PART2
-            DEEPDIVE_DIVER_FRAG_PART3;
+        DEEPDIVE_DIVER_FRAG_LOGO
+            DEEPDIVE_DIVER_FRAG_PART2
+                DEEPDIVE_DIVER_FRAG_PART3;
 
 #undef DEEPDIVE_DIVER_FRAG_PART1
+#undef DEEPDIVE_DIVER_FRAG_LOGO
 #undef DEEPDIVE_DIVER_FRAG_PART2
 #undef DEEPDIVE_DIVER_FRAG_PART3
 
