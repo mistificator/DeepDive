@@ -195,6 +195,8 @@ add_executable(DeepDive WIN32 MACOSX_BUNDLE
     src/WorldGeneratorFaunaWorld.cpp
     src/WorldGeneratorEnvironment.cpp
     src/WorldGeneratorStructures.cpp
+    src/AmbientMusicSynth.h
+    src/AmbientMusicSynth.cpp
     src/UnderwaterAudio.h
     src/UnderwaterAudio.cpp
     src/DeepDiveWidget.h

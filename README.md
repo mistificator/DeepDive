@@ -1,6 +1,6 @@
 # Deep Dive — Procedural Underwater World Tech Demo
 
-**Deep Dive** is a real-time, 100% procedural 3D underwater and ocean-surface exploration tech demo built with **C++20**, **Qt 6**, and **OpenGL 3.3 / 4.0 Core**. Every element in the scene — volcanic bathymetry, rock normal/height textures, coral ecosystems, skeletal shipwrecks, treasure chests, marine and coastal fauna, anatomically rigged scuba divers, a research bathyscaphe, dual-medium ocean optics, vector app icons, and a reactive stereo soundscape — is synthesized mathematically on the fly with zero external 3D models, texture assets, or audio files.
+**Deep Dive** is a real-time, 100% procedural 3D underwater and ocean-surface exploration tech demo built with **C++20**, **Qt 6**, and **OpenGL 3.3 / 4.0 Core**. Every element in the scene — volcanic bathymetry, rock normal/height textures, coral ecosystems, skeletal shipwrecks, treasure chests, marine and coastal fauna, anatomically rigged scuba divers, a research bathyscaphe, dual-medium ocean optics, vector app icons, a reactive stereo soundscape, and seed-driven generative ambient music — is synthesized mathematically on the fly with zero external 3D models, texture assets, or audio files.
 
 ---
 <img width="2560" height="1600" alt="image" src="https://github.com/user-attachments/assets/c58e00c5-8859-4b4c-9915-229dcffa0084" />
@@ -34,11 +34,11 @@
   * **An autonomous 28-meter humpback whale** navigating high open water around spires, periodically surfacing with spray plumes and singing across the caldera.
   * **5 deep-sea anglerfish** guarding the abyssal pits, whose swaying bioluminescent lures act as real dynamic point lights; approaching within ~`60 m` triggers an ambush stance at `10–14 m`.
   * **Soaring seagulls** wheeling high above the caldera cliffs with alternating flap-and-glide cycles, and **coastal crabs** scuttling across emergent and shallow rocky shelves.
-* **4 Switchable Biomes:** *Tropical Reef (Vibrant)* (default), *Kelp Reef (Emerald)*, *Purple Grotto*, and *Abyssal Trench*.
+* **4 Switchable Biomes & Adaptive Underwater Soundtrack:** *Tropical Reef (Vibrant)* (default), *Kelp Reef (Emerald)*, *Purple Grotto*, and *Abyssal Trench* — paired with a seed-specific 10-minute generative ambient score with deep sub-bass that morphs smoothly across biomes, fades away cleanly above the waterline, and can be toggled at any time (`M`).
 * **Pause Menu, Photo Mode & Live Telemetry HUD:**
   * **`Esc`** (or **`Start`** on gamepad, or losing window focus) opens the **Pause Menu**, freezing simulation and smoothly fading audio out, with **Resume**, **Photo Mode**, an interactive visual **Controls** diagram, and **Exit**.
   * **Photo Mode** keeps the world frozen while letting you fly the camera freely and capture clean PNG screenshots (`F12` → `Pictures/DeepDive/`).
-  * Toggleable **Telemetry HUD** (`` ` ``) displays GPU/OpenGL version, MSAA, Tessellation, Shadows, PostFX, Audio, Gamepad status, FPS, chunk/LOD distribution, rendered triangles, visible fauna counts, active camera/avatar/headlight state, depth/altitude, bullet-time/collision flags, seed, and biome.
+  * Toggleable **Telemetry HUD** (`` ` ``) displays GPU/OpenGL version, MSAA, Tessellation, Shadows, PostFX, Audio volume & Music state, Gamepad status, FPS, chunk/LOD distribution, rendered triangles, visible fauna counts, active camera/avatar/headlight state, depth/altitude, bullet-time/collision flags, seed, and biome.
 
 ---
 
@@ -60,15 +60,15 @@ Camera look is **free-look by default** whenever the window is active in Playing
 | **`Y`** | Cycle 3rd-person camera position (`Rear` → `Front` → `Side` → `Far Rear`) |
 | **`H`** | Toggle Bathyscaphe twin headlights |
 | **`` ` `` / `~` / `ё`** | Toggle HUD telemetry overlay *(hides hint bar in Photo Mode)* |
-| **`B`** | Cycle biome palette (4 biomes) |
-| **`R`** | Regenerate world with a new random seed |
+| **`B`** | Cycle biome palette (4 biomes — also morphs music harmony & arrangement) |
+| **`R`** | Regenerate world with a new seed (crossfades smoothly into a new musical theme) |
 | **`L`** | Toggle soft directional shadows |
 | **`P`** | Toggle Post-Processing pipeline (Bloom, God Rays, lens optics, ACES, vignette) |
 | **`F`** | Toggle wireframe mode (inspect terrain, prop & tessellation LOD) |
 | **`T`** | Toggle OpenGL 4.0 hardware tessellation *(when supported by GPU)* |
 | **`K`** | Summon the humpback whale nearby and trigger a whale call |
-| **`M`** | Mute / unmute audio |
-| **`+` (`=`) / `-`** | Increase / decrease audio volume |
+| **`M`** | Toggle ambient music on / off *(on by default; off restores the classic bioluminescent pad while keeping all sound effects active)* |
+| **`+` (`=`) / `-`** | Increase / decrease master audio volume |
 | **`Alt + Enter`** | Toggle fullscreen / windowed mode |
 | **`F12`** | Save PNG screenshot *(Photo Mode)* |
 | **`Esc`** | Open / close Pause Menu *(exits Photo Mode back to Pause Menu; also pauses automatically on focus loss)* |
@@ -93,8 +93,8 @@ Supports **XInput** controllers (Xbox, 8BitDo, Steam Input, etc.) with **haptic 
 | **`X`** *(Square)* | Toggle Post-Processing pipeline | — |
 | **`Back / View`** *(Share)* | Toggle HUD overlay | Toggle hint bar *(Photo)* |
 | **`Start / Menu`** *(Options)* | Open Pause Menu | Resume *(Pause)* / Return to menu *(Photo)* |
-| **`D-Pad Left / Right`** | Toggle shadows / Mute audio | Switch tabs *(Pause)* |
-| **`D-Pad Up / Down`** | Audio volume + / - | Navigate menu *(Pause)* |
+| **`D-Pad Left / Right`** | Toggle shadows / Toggle ambient music (`M`) | Switch tabs *(Pause)* |
+| **`D-Pad Up / Down`** | Master audio volume + / - | Navigate menu *(Pause)* |
 
 ---
 
@@ -144,27 +144,43 @@ Supports **XInput** controllers (Xbox, 8BitDo, Steam Input, etc.) with **haptic 
 
 ---
 
-## Procedural Audio Synthesis
+## Procedural Audio & Generative Music Synthesis
 
-All sound is generated in real time by `UnderwaterAudioEngine` / `UnderwaterSynthDevice` (`src/UnderwaterAudio.h`, `src/UnderwaterAudio.cpp`) as a continuous stereo [PCM](https://en.wikipedia.org/wiki/Pulse-code_modulation) stream ([Procedural audio](https://en.wikipedia.org/wiki/Procedural_audio)).
+All sound and music are generated in real time by `UnderwaterAudioEngine` / `UnderwaterSynthDevice` (`src/UnderwaterAudio.h`, `src/UnderwaterAudio.cpp`) and `AmbientMusicSynth` (`src/AmbientMusicSynth.h`, `src/AmbientMusicSynth.cpp`) as a continuous stereo [PCM](https://en.wikipedia.org/wiki/Pulse-code_modulation) stream ([Procedural audio](https://en.wikipedia.org/wiki/Procedural_audio)).
 
 ### Engine Architecture, Cross-Platform PCM & Hot-Swap Devices
-* **Sample-Rate-Independent Lock-Free DSP:** The render thread publishes depth, swim speed, biome, above-water state, bullet-time scale, diver breathing phase, volume, pause/mute flags, and whale/splash triggers via `std::atomic` variables. Inside `readData()`, all parameter smoothers, Brownian noise integration (with RMS gain compensation), and reverb feedback damping use exponential $1 - e^{-\Delta t / \tau}$ coefficients so timbre and decay stay identical across `44.1`, `48`, `96`, and `192 kHz` devices. Fast 32-bit [Xorshift](https://en.wikipedia.org/wiki/Xorshift) noise and Chamberlin [State variable filters](https://en.wikipedia.org/wiki/State_variable_filter) (`BiquadSVF`, with `NaN`/`Inf` and denormal guards) run with zero allocations or locks.
+* **Sample-Rate-Independent Lock-Free DSP:** The render thread publishes depth, swim speed, biome, world seed, above-water state, bullet-time scale, diver breathing phase, volume, pause/music-mute flags, and whale/splash triggers via `std::atomic` variables. Inside `readData()`, all parameter smoothers, Brownian noise integration (with RMS gain compensation), and reverb feedback damping use exponential $1 - e^{-\Delta t / \tau}$ coefficients so timbre and decay stay identical across `44.1`, `48`, `96`, and `192 kHz` devices. Fast 32-bit [Xorshift](https://en.wikipedia.org/wiki/Xorshift) noise and Chamberlin [State variable filters](https://en.wikipedia.org/wiki/State_variable_filter) (`BiquadSVF`, with `NaN`/`Inf` and denormal guards) run with zero allocations or locks.
 * **Safe Multi-Format PCM Output (`Float` / `Int32` / `Int16` / `UInt8`):** Output buffers are pre-filled with format-accurate silence (`0x00` or `0x80` for `UInt8`) to keep extra surround/DAC channels quiet, mono devices receive an explicit `(L + R) / 2` downmix, and samples are written via `std::memcpy` for safe alignment on ARM64 and x86_64.
-* **Automatic Device Hot-Swap & Recovery:** Monitors `QMediaDevices::audioOutputsChanged` (debounced at `180 ms`) and `QAudioSink::stateChanged`. Plugging in or removing headphones, USB DACs, or Bluetooth headsets (or starting without an audio device) seamlessly reconfigures the synthesizer with a `180 ms` click-free fade-in and exponential retry backoff — while leaving unaffected streams uninterrupted.
-* **Smooth S-Curve Envelopes:** Hermite smoothstep ramps eliminate clicks on startup (`0.75 s`), pause/resume (`0.28 s` / `0.42 s`), mute (`0.22 s`), and device hot-swap (`0.18 s`); DSP freezes cleanly once pause fade-out reaches zero.
+* **Automatic Device Hot-Swap & Recovery:** Monitors `QMediaDevices::audioOutputsChanged` (debounced at `180 ms`) and `QAudioSink::stateChanged`. Plugging in or removing headphones, USB DACs, or Bluetooth headsets (or starting without an audio device) seamlessly reconfigures both sound effects and music reverb with a `180 ms` click-free fade-in and exponential retry backoff — while leaving unaffected streams uninterrupted.
+* **Smooth S-Curve Envelopes:** Hermite smoothstep ramps eliminate clicks on startup (`0.75 s`), pause/resume (`0.28 s` / `0.42 s`), music toggle (`0.55 s`), water-surface music fade-out/fade-in (`0.55 s` / `0.85 s`), and device hot-swap (`0.18 s`); DSP freezes cleanly once pause fade-out reaches zero.
 
-### Dual-Medium Synthesis Layers
+### Generative Underwater Ambient Music & Variability (`AmbientMusicSynth`)
+Deep Dive synthesizes a slow-moving, [Generative music](https://en.wikipedia.org/wiki/Generative_music) score on the fly with deep oceanic sub-bass and zero audio samples:
+* **Seamless 10-Minute Macro Arc (`600 s` Loop):** Every world's score unfolds from `t = 0` across **10 distinct 60-second dramatic sections** (`150` bars / `300` two-second steps) — opening quietly on breathing sub-bass and emerging pads (*Abyssal Awakening*), introducing the main and contrasting melodic themes, building toward a harmonic peak around minutes 5–6 (*Deepest Heart*), floating into a sparse bass-light suspension (*Weightless Suspension*), and dissolving back onto the home tonic at minute 10 (*Stillness & Return*) so the `600 s → 0 s` wrap is completely seamless.
+* **Seed-Deterministic Composition & Smooth World Transitions (`R`):** Each world seed is hashed via `SplitMix32` to deterministically derive a unique musical identity — tonic pitch (`C2–G2`, placing the sub-octave at `32.7–49 Hz`), filter warmth, FM harmonic coloration, bass breathing LFO rate (`0.09–0.18 Hz`), per-section 4-chord progressions from 8 curated modal templates with seed mutations, and two stepwise 8-step melodic motifs (main and contrasting) with contemplative rests. Regenerating the world (`R`) spawns the new seed's score at `t = 0` in a second slot and performs a `3.2 s` equal-power [Crossfade](https://en.wikipedia.org/wiki/Fade_(audio_engineering)#Crossfading) ($\cos / \sin$) between the old and new themes.
+* **Seamless Biome Harmony & Arrangement Morphing (`B`):** Switching biomes continuously reshapes modal scales ([Mode](https://en.wikipedia.org/wiki/Mode_(music))), chord voicings, filter brightness, depth darkening, and reverb space (`~1.85 s` control-rate smoothing) with zero abrupt pitch bends:
+  * *Tropical / Kelp Reef:* Bright [Dorian mode](https://en.wikipedia.org/wiki/Dorian_mode), open `add9`/6th pad voicings, crystalline `2:1` FM bell-like melody, and airy upper shimmer.
+  * *Purple Grotto:* Mystical [Aeolian mode](https://en.wikipedia.org/wiki/Aeolian_mode), suspended `sus4`/11th voicings, velvety `3:1` FM melody, and the deepest reverb tail.
+  * *Abyssal Trench:* Dark [Phrygian mode](https://en.wikipedia.org/wiki/Phrygian_mode), wide dark-fifth voicings, boosted warm-saturated sub-bass, low-passed cavernous tone, and a sparser melody dropped an octave lower (`1.5:1` hollow FM).
+  * A **4-slot polyphonic pad crossfader** (`3.4 s` per chord slot) and decaying polyphonic melody voices let active chords and notes ring out naturally while new harmonies enter in the target mode.
+* **Four-Layer Synth & Dedicated Hadamard FDN Reverb:**
+  * *Deep Synthetic Sub-Bass:* Sub-octave sine (clamped $\ge 28\text{ Hz}$), stereo-detuned soft-triangle body, subtle fifth harmonic, resonant SVF low-pass, slow breathing LFO, and soft `tanh` saturation so its depth remains audible even without a subwoofer.
+  * *Textural Oceanic Pad:* 5-voice stereo-detuned sine/soft-triangle chord ensemble.
+  * *Slow Evolving Melody & Shimmer:* 4 melodic + 2 upper-shimmer FM/sub-octave voices with slow organic envelopes (`1.1–3.8 s` attack, `5–9.5 s` decay) and subtle vibrato.
+  * *4-Channel Hadamard FDN Space:* Dedicated [Feedback delay network](https://en.wikipedia.org/wiki/Reverberation#Feedback_delay_networks) with mutually prime delay lines (`61.3 / 82.9 / 112.7 / 148.9 ms`), orthogonal 4×4 [Hadamard matrix](https://en.wikipedia.org/wiki/Hadamard_matrix) diffusion, chorus read modulation, and biome/depth-adaptive high-frequency damping (with minimal sub-bass send to keep low frequencies tight).
+* **Dual-Medium Continuity & Classic Fallback (`M`):** The music is heard only underwater, fading out over `0.55 s` when surfacing and returning over `0.85 s` upon submerging, while its musical timeline keeps advancing silently above water. Music is **enabled by default**; pressing **`M`** (or **`D-Pad Right`**) smoothly crossfades (`0.55 s`) out of the ambient score and restores the original 4-voice biome-reactive bioluminescent pad without muting environmental or fauna sound effects.
+
+### Dual-Medium Soundscape Layers
 A fast `~35 ms` click-free crossfade driven by camera elevation switches smoothly between the underwater and above-water buses:
 1. **Hydrostatic Ocean Rumble (Brownian Noise + Depth-Modulated SVF):** Stereo [Brownian noise](https://en.wikipedia.org/wiki/Brownian_noise) filtered through dual SVFs ($Q = 0.65$) whose cutoff drops from ~`160 Hz` near the surface to a `65 Hz` sub-bass rumble in the depths under asynchronous stereo [LFOs](https://en.wikipedia.org/wiki/Low-frequency_oscillation).
 2. **Hydrodynamic Swim Whoosh:** Velocity-mapped stereo SVFs (`160–480 Hz`, 70% band-pass + 30% low-pass) simulating water rushing past the diver.
 3. **Synchronized Scuba Regulator Breathing:** Active in Diver modes underwater and phase-locked to `DiverAnimator::breathPhase()` — a soft high-passed second-stage valve inhale (`980–1500 Hz`) followed by a fluttering low-mid exhaust (`240–450 Hz`) that triggers real bursts of polyphonic bubbles.
 4. **Polyphonic Air Bubbles (20-Voice Minnaert Chirp Pool):** Inspired by [Minnaert resonance](https://en.wikipedia.org/wiki/Minnaert_resonance), 20 voices render 2-harmonic exponentially decaying sine bursts (`35–90 ms`) with upward frequency [Chirps](https://en.wikipedia.org/wiki/Chirp) and random stereo panning.
 5. **Humpback Whale Vocalizations (FM + Additive Synthesis):** Autonomous (`11–22 s`) or triggered (`K` / `LB`). Combines 3 procedural pitch contours, `4.8 Hz` vibrato, [Frequency modulation synthesis](https://en.wikipedia.org/wiki/Frequency_modulation_synthesis), and [Additive synthesis](https://en.wikipedia.org/wiki/Additive_synthesis) (`1×`, `2.003×`, `3.01×` partials).
-6. **Biome-Reactive Harmonic Pad:** 4-voice LFO-modulated additive chord drone tailored to each biome (*Reef `A2 Asus2`*, *Purple Grotto `G2/Dsus4`*, *Abyssal Trench `D2` dark fifth*).
+6. **Classic Biome-Reactive Bioluminescent Pad (Music-Off Fallback):** 4-voice LFO-modulated additive chord drone tailored to each biome (*Reef `A2 Asus2`*, *Purple Grotto `G2/Dsus4`*, *Abyssal Trench `D2` dark fifth*), automatically crossfading in when ambient music is toggled off via `M`.
 7. **Canyon Ping-Pong Reverb:** Asymmetric cross-coupled [Delay](https://en.wikipedia.org/wiki/Delay_(audio_effect)) (`390 ms` L, `530 ms` R, `0.56` feedback) with sample-rate-invariant low-pass damping modeling high-frequency absorption in water.
 8. **Above-Water Surf, Sea Breeze & Seagulls:** Two-band wave surf (warm low-mid swell body + high-frequency foam hiss modulated by dual ocean-swell LFOs), speed-reactive sea breeze/flight wind, and a 2-voice multi-syllable **seagull synthesizer** (4-harmonic formant-filtered calls with natural `58 Hz` rasp and descending glides).
-9. **Water Breach & Splashdown Synthesizer + `tanh` Limiter:** 2-voice transient bus generating crisp spray cascades + film-break pops on exit and heavy low-end impact thumps + bubble bursts on splashdown, all mastered through a hyperbolic tangent ($\tanh$) soft-clipping [Waveshaper](https://en.wikipedia.org/wiki/Waveshaper).
+9. **Water Breach & Splashdown Synthesizer + `tanh` Limiter:** 2-voice transient bus generating crisp spray cascades + film-break pops on exit and heavy low-end impact thumps + bubble bursts on splashdown, all mastered together with the music bus through a hyperbolic tangent ($\tanh$) soft-clipping [Waveshaper](https://en.wikipedia.org/wiki/Waveshaper).
 
 ---
 
@@ -217,6 +233,7 @@ A fast `~35 ms` click-free crossfade driven by camera elevation switches smoothl
     ├── PauseMenuOverlay.h/.cpp        # Pause menu & interactive Keyboard/Mouse + Gamepad controls diagram
     ├── MacMouseCapture.h/.mm          # Native macOS relative mouse capture (AppKit + CoreGraphics, no TCC)
     ├── GamepadInput.h                 # Zero-dependency XInput + WinMM gamepad & haptic rumble driver
+    ├── AmbientMusicSynth.h/.cpp       # Seed-driven 10-min generative ambient music, biome morphing & FDN reverb
     └── UnderwaterAudio.h/.cpp         # Dual-medium lock-free DSP synthesizer with hot-swap device support
 ```
 

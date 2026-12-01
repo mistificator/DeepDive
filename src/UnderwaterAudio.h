@@ -1,4 +1,5 @@
 #pragma once
+#include "AmbientMusicSynth.h"
 #include <QAudioDevice>
 #include <QAudioFormat>
 #include <QAudioSink>
@@ -26,9 +27,11 @@ public:
 
     void setParameters(float depthFactor, float swimSpeed, int biomeIndex,
                        bool aboveWater = false, float timeScale = 1.0f);
+    void setWorldSeed(uint32_t seed);
     void setDiverBreathing(bool active, bool exhaling, float breathPhase);
     void setMasterVolume(float volume);
-    void setMuted(bool muted);
+    void setMusicMuted(bool muted);
+    void setMuted(bool muted) { setMusicMuted(muted); }
     void setPaused(bool paused);
     void triggerWhaleCall();
     void triggerSplash(bool exitingWater, float intensity);
@@ -118,7 +121,7 @@ private:
 
     void resetFiltersAndDelayLines();
     void renderUnderwaterSample(const StepCoeffs& c, float whiteL, float whiteR,
-                                float uwMix, const float* chord,
+                                float uwMix, const float* chord, float legacyPadGain,
                                 float targetDiverActive, bool diverExhalingNow, float diverBreathPh,
                                 float& outL, float& outR);
     void renderAirSample(const StepCoeffs& c, float whiteL, float whiteR,
@@ -149,13 +152,13 @@ private:
     std::atomic<int>   m_diverExhaling{0};
     std::atomic<float> m_diverBreathPhase{0.0f};
     std::atomic<float> m_masterVolume{0.75f};
-    std::atomic<bool>  m_muted{false};
+    std::atomic<bool>  m_musicMuted{false};
     std::atomic<bool>  m_paused{false};
     std::atomic<bool>  m_manualWhaleReq{false};
     std::atomic<float> m_splashReqIntensity{0.8f};
     std::atomic<int>   m_splashReqType{0}; // 0=none, 1=breach exit, 2=splashdown enter
 
-    // Сглаженные DSP-состояния и огибающие плавного запуска/паузы/mute/смены устройства
+    // Сглаженные DSP-состояния и огибающие плавного запуска/паузы/музыки/смены устройства
     float m_smoothDepth       = 0.5f;
     float m_smoothSpeed       = 0.0f;
     float m_smoothVol         = 0.75f;
@@ -165,7 +168,8 @@ private:
     float m_smoothInhaleEnv   = 0.0f;
     float m_smoothExhaleEnv   = 0.0f;
     float m_pauseRamp         = 0.0f; // Всегда стартуем из тишины для плавного fade-in
-    float m_muteRamp          = 1.0f; // 1.0 = звук включён, 0.0 = mute
+    float m_musicMuteRamp     = 1.0f; // 1.0 = музыка включена, 0.0 = музыка выключена (M)
+    float m_musicUwRamp       = 1.0f; // 1.0 = под водой, 0.0 = над водой (плавный фейд)
     float m_switchFadeRamp    = 1.0f; // Короткий fade-in при горячей смене устройства
     bool  m_hasFadedInOnce    = false;
     bool  m_prevDiverExhale   = false;
@@ -203,8 +207,11 @@ private:
 
     std::array<SplashVoice, 2> m_splashes;
 
-    // Фазы биолюминесцентного гармонического аккорда
+    // Фазы биолюминесцентного гармонического аккорда (активен при отключённой музыке)
     std::array<float, 4> m_padPhases{0.0f, 0.0f, 0.0f, 0.0f};
+
+    // Процедурная подводная эмбиент-музыка (10-минутный цикл, привязанный к сиду мира)
+    AmbientMusicSynth m_ambientMusic;
 
     // Подводное стерео-эхо (Ping-Pong Delay с ФНЧ в обратной связи)
     std::vector<float> m_delayBufL;
@@ -223,15 +230,18 @@ public:
 
     void updateState(float camY, float swimSpeed, int biomeIndex,
                      bool aboveWater = false, float timeScale = 1.0f);
+    void setWorldSeed(uint32_t seed);
     void setDiverBreathing(bool active, bool exhaling, float breathPhase);
     void setPaused(bool paused);
-    void toggleMute();
+    void toggleMusicMute();
+    void toggleMute() { toggleMusicMute(); }
     void adjustVolume(float delta);
     void triggerWhaleCall();
     void triggerSplash(bool exitingWater, float intensity);
 
     bool isPaused() const { return m_paused; }
-    bool isMuted() const { return m_muted; }
+    bool isMusicMuted() const { return m_musicMuted; }
+    bool isMuted() const { return isMusicMuted(); }
     float volume() const { return m_volume; }
     bool hasActiveOutput() const { return m_audioSink != nullptr; }
     QString activeDeviceName() const;
@@ -263,6 +273,6 @@ private:
     int m_retryCount = 0;
 
     bool m_paused = false;
-    bool m_muted = false;
+    bool m_musicMuted = false;
     float m_volume = 0.75f;
 };

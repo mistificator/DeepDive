@@ -240,9 +240,11 @@ void DeepDiveWidget::setHudVisible(bool visible) {
 void DeepDiveWidget::updateHudOverlay() {
     if (!m_hudLabel) return;
 
-    const QString audioStatus = (m_audioEngine && !m_audioEngine->isMuted())
-                                    ? QString("ON (%1%)").arg(qRound(m_audioEngine->volume() * 100.0f))
-                                    : QString("MUTED");
+    const QString audioStatus = m_audioEngine
+                                    ? QString("%1% | Music: %2")
+                                          .arg(qRound(m_audioEngine->volume() * 100.0f))
+                                          .arg(m_audioEngine->isMusicMuted() ? "OFF" : "ON")
+                                    : QString("OFF");
     const QString padStatus = m_gamepadConnected
                                   ? (m_gamepadIsXInput ? "XInput" : "HID")
                                   : "OFF";
@@ -633,6 +635,7 @@ void DeepDiveWidget::tryFinishLoading() {
     }
 
     if (m_audioEngine) {
+        m_audioEngine->setWorldSeed(pending->seed);
         m_audioEngine->updateState(m_engine->cameraPosition().y(),
                                    0.0f,
                                    m_engine->audioBiomeIndex(),
@@ -1029,7 +1032,7 @@ void DeepDiveWidget::paintGL() {
         if (gp.toggleShadows)   { m_render->toggleShadows();     m_lastHudUpdateNs = 0; }
         if (gp.toggleHud)       { setHudVisible(!m_hudVisible); }
         if (gp.toggleWireframe) { m_render->toggleWireframe();   m_lastHudUpdateNs = 0; }
-        if (gp.toggleMute && m_audioEngine) { m_audioEngine->toggleMute();         m_lastHudUpdateNs = 0; }
+        if (gp.toggleMute && m_audioEngine) { m_audioEngine->toggleMusicMute();    m_lastHudUpdateNs = 0; }
         if (gp.volumeUp   && m_audioEngine) { m_audioEngine->adjustVolume(0.05f);  m_lastHudUpdateNs = 0; }
         if (gp.volumeDown && m_audioEngine) { m_audioEngine->adjustVolume(-0.05f); m_lastHudUpdateNs = 0; }
         if (gp.summonWhale) {
@@ -1258,7 +1261,7 @@ void DeepDiveWidget::keyPressEvent(QKeyEvent* event) {
         m_lastHudUpdateNs = 0;
     } else if (key == Qt::Key_M) {
         if (m_audioEngine) {
-            m_audioEngine->toggleMute();
+            m_audioEngine->toggleMusicMute();
             m_lastHudUpdateNs = 0;
         }
     } else if (key == Qt::Key_K) {

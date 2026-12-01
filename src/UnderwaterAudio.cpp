@@ -10,7 +10,10 @@ constexpr float TWO_PI = 6.28318530717958647692f;
 constexpr float kStartFadeInSec        = 0.75f;
 constexpr float kResumeFadeInSec       = 0.42f;
 constexpr float kPauseFadeOutSec       = 0.28f;
-constexpr float kMuteFadeSec           = 0.22f;
+constexpr float kMusicMuteFadeSec      = 0.55f;
+constexpr float kMusicSurfaceFadeOut   = 0.55f;
+constexpr float kMusicSubmergeFadeIn   = 0.85f;
+constexpr float kMusicBusLevel         = 0.78f;
 constexpr float kDeviceSwitchFadeInSec = 0.18f;
 
 constexpr int kDeviceDebounceMs    = 180;
@@ -59,6 +62,9 @@ void UnderwaterSynthDevice::reconfigure(const QAudioFormat& format, bool smoothD
     m_format = validFmt;
     m_sampleRate = newSampleRate;
 
+    if (sampleRateChanged) {
+        m_ambientMusic.prepare(m_sampleRate);
+    }
     if (sampleRateChanged || smoothDeviceFadeIn) {
         resetFiltersAndDelayLines();
     }
@@ -97,6 +103,8 @@ void UnderwaterSynthDevice::resetFiltersAndDelayLines() {
         sp.filterR.reset();
     }
 
+    m_ambientMusic.resetEffects();
+
     // Буферы задержки для подводного эха (~390 мс левый, ~530 мс правый)
     const size_t delayLenL = std::max<size_t>(1, static_cast<size_t>(m_sampleRate * 0.39f));
     const size_t delayLenR = std::max<size_t>(1, static_cast<size_t>(m_sampleRate * 0.53f));
@@ -117,6 +125,10 @@ void UnderwaterSynthDevice::setParameters(float depthFactor, float swimSpeed, in
     m_timeScale.store(std::clamp(timeScale, 0.2f, 1.0f), std::memory_order_relaxed);
 }
 
+void UnderwaterSynthDevice::setWorldSeed(uint32_t seed) {
+    m_ambientMusic.setWorldSeed(seed);
+}
+
 void UnderwaterSynthDevice::setDiverBreathing(bool active, bool exhaling, float breathPhase) {
     m_diverActive.store(active ? 1.0f : 0.0f, std::memory_order_relaxed);
     m_diverExhaling.store(exhaling ? 1 : 0, std::memory_order_relaxed);
@@ -127,8 +139,8 @@ void UnderwaterSynthDevice::setMasterVolume(float volume) {
     m_masterVolume.store(std::clamp(volume, 0.0f, 1.0f), std::memory_order_relaxed);
 }
 
-void UnderwaterSynthDevice::setMuted(bool muted) {
-    m_muted.store(muted, std::memory_order_relaxed);
+void UnderwaterSynthDevice::setMusicMuted(bool muted) {
+    m_musicMuted.store(muted, std::memory_order_relaxed);
 }
 
 void UnderwaterSynthDevice::setPaused(bool paused) {
@@ -333,7 +345,7 @@ void UnderwaterSynthDevice::writeFrame(char* dst, float left, float right,
 }
 
 void UnderwaterSynthDevice::renderUnderwaterSample(const StepCoeffs& c, float whiteL, float whiteR,
-                                                   float uwMix, const float* chord,
+                                                   float uwMix, const float* chord, float legacyPadGain,
                                                    float targetDiverActive, bool diverExhalingNow,
                                                    float diverBreathPh,
                                                    float& outL, float& outR) {
@@ -500,23 +512,25 @@ void UnderwaterSynthDevice::renderUnderwaterSample(const StepCoeffs& c, float wh
         }
     }
 
-    // Биолюминесцентный гармонический пэд
+    // Биолюминесцентный гармонический пэд (возвращает прежний подводный фон при отключённой музыке)
     float padL = 0.0f, padR = 0.0f;
-    for (int i = 0; i < 4; ++i) {
-        m_padPhases[i] += TWO_PI * chord[i] * c.dt;
-        wrapPhase(m_padPhases[i]);
-        const float lfo = 0.55f + 0.45f * std::sin(static_cast<float>(m_dspTime * (0.17 + i * 0.07) + i * 1.5));
-        const float voice = std::sin(m_padPhases[i]) * lfo * 0.016f;
-        if (i % 2 == 0) {
-            padL += voice * 0.8f;
-            padR += voice * 0.4f;
-        } else {
-            padL += voice * 0.4f;
-            padR += voice * 0.8f;
+    if (legacyPadGain > 0.0001f) {
+        for (int i = 0; i < 4; ++i) {
+            m_padPhases[i] += TWO_PI * chord[i] * c.dt;
+            wrapPhase(m_padPhases[i]);
+            const float lfo = 0.55f + 0.45f * std::sin(static_cast<float>(m_dspTime * (0.17 + i * 0.07) + i * 1.5));
+            const float voice = std::sin(m_padPhases[i]) * lfo * 0.016f * legacyPadGain;
+            if (i % 2 == 0) {
+                padL += voice * 0.8f;
+                padR += voice * 0.4f;
+            } else {
+                padL += voice * 0.4f;
+                padR += voice * 0.8f;
+            }
         }
+        fxSendL += padL;
+        fxSendR += padR;
     }
-    fxSendL += padL;
-    fxSendR += padR;
 
     // Подводная стерео-реверберация каньона (Ping-Pong Delay с sample-rate-инвариантным ФНЧ)
     const float delayedL = m_delayBufL[m_delayIdxL];
@@ -735,8 +749,8 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     // и гарантирует чистоту при раннем выходе в паузе.
     fillSilence(data, framesToRender, frameBytes, sampleFmt);
 
-    const bool isPaused = m_paused.load(std::memory_order_relaxed);
-    const bool isMuted  = m_muted.load(std::memory_order_relaxed);
+    const bool isPaused     = m_paused.load(std::memory_order_relaxed);
+    const bool isMusicMuted = m_musicMuted.load(std::memory_order_relaxed);
 
     // Если пауза активна и затухание уже завершено — полностью замораживаем DSP
     if (isPaused && m_pauseRamp <= 0.0f) {
@@ -754,6 +768,11 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     const bool  diverExhalingNow  = (m_diverExhaling.load(std::memory_order_relaxed) != 0);
     const float diverBreathPh     = m_diverBreathPhase.load(std::memory_order_relaxed);
     const float targetMasterVol   = m_masterVolume.load(std::memory_order_relaxed);
+
+    // При самом первом выходе из паузы синхронизируем стартовое положение вода/воздух для музыки
+    if (!m_hasFadedInOnce && m_pauseRamp <= 0.0f && !isPaused) {
+        m_musicUwRamp = (targetAir > 0.5f) ? 0.0f : 1.0f;
+    }
 
     if (isPaused) {
         m_manualWhaleReq.store(false, std::memory_order_relaxed);
@@ -783,7 +802,7 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     c.brownNoiseGain = std::sqrt(static_cast<float>(m_sampleRate) / 48000.0f);
     c.delayLpAlpha   = smoothAlpha(c.dt, 0.000163f);
 
-    // Аккорды биолюминесцентного пэда для трёх биомов (Гц)
+    // Аккорды биолюминесцентного пэда для трёх биомов (Гц) — звучат в режиме отключённой музыки
     static const float biomeChords[3][4] = {
         {110.0f, 164.81f, 220.0f, 246.94f}, // Изумрудный риф (A2 Asus2)
         {98.0f,  146.83f, 220.0f, 293.66f}, // Фиолетовый грот (G2 / Dsus4)
@@ -791,6 +810,7 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
     };
     const float* chord = biomeChords[std::clamp(biomeIdx, 0, 2)];
 
+    const bool targetAboveWater = (targetAir > 0.5f);
     char* outPtr = data;
 
     for (int f = 0; f < framesToRender; ++f) {
@@ -808,11 +828,18 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
             }
         }
 
-        // Плавная огибающая Mute / Unmute
-        if (isMuted) {
-            m_muteRamp = std::max(0.0f, m_muteRamp - c.dt / kMuteFadeSec);
-        } else if (m_muteRamp < 1.0f) {
-            m_muteRamp = std::min(1.0f, m_muteRamp + c.dt / kMuteFadeSec);
+        // Плавная огибающая включения/отключения фоновой музыки (кнопка M)
+        if (isMusicMuted) {
+            m_musicMuteRamp = std::max(0.0f, m_musicMuteRamp - c.dt / kMusicMuteFadeSec);
+        } else if (m_musicMuteRamp < 1.0f) {
+            m_musicMuteRamp = std::min(1.0f, m_musicMuteRamp + c.dt / kMusicMuteFadeSec);
+        }
+
+        // Плавное исчезновение музыки над водой и возврат при погружении
+        if (targetAboveWater) {
+            m_musicUwRamp = std::max(0.0f, m_musicUwRamp - c.dt / kMusicSurfaceFadeOut);
+        } else if (m_musicUwRamp < 1.0f) {
+            m_musicUwRamp = std::min(1.0f, m_musicUwRamp + c.dt / kMusicSubmergeFadeIn);
         }
 
         // Плавный вход после горячей смены звукового устройства
@@ -844,20 +871,32 @@ qint64 UnderwaterSynthDevice::readData(char* data, qint64 maxlen) {
         float underwaterBusL = 0.0f, underwaterBusR = 0.0f;
         float airBusL = 0.0f, airBusR = 0.0f;
         float splashBusL = 0.0f, splashBusR = 0.0f;
+        float musicL = 0.0f, musicR = 0.0f;
 
-        renderUnderwaterSample(c, whiteL, whiteR, uwMix, chord,
+        const float musicMuteCurve = smoothFadeCurve(m_musicMuteRamp);
+        const float legacyPadGain  = 1.0f - musicMuteCurve;
+
+        renderUnderwaterSample(c, whiteL, whiteR, uwMix, chord, legacyPadGain,
                                targetDiverActive, diverExhalingNow, diverBreathPh,
                                underwaterBusL, underwaterBusR);
         renderAirSample(c, whiteL, whiteR, airMix, airBusL, airBusR);
         renderSplashesSample(c, whiteL, whiteR, splashBusL, splashBusR);
 
+        // Музыка всегда незаметно продолжает идти, даже когда мы над водой или она заглушена
+        m_ambientMusic.processFrame(c.dt, biomeIdx, m_smoothDepth, musicL, musicR);
+
+        const float musicGain = kMusicBusLevel
+                                * musicMuteCurve
+                                * smoothFadeCurve(m_musicUwRamp);
+
         const float finalGain = m_smoothVol
-                                * smoothFadeCurve(m_muteRamp)
                                 * smoothFadeCurve(m_pauseRamp)
                                 * smoothFadeCurve(m_switchFadeRamp);
 
-        const float mixL = std::tanh((underwaterBusL * uwMix + airBusL * airMix + splashBusL) * finalGain);
-        const float mixR = std::tanh((underwaterBusR * uwMix + airBusR * airMix + splashBusR) * finalGain);
+        const float mixL = std::tanh((underwaterBusL * uwMix + musicL * musicGain
+                                      + airBusL * airMix + splashBusL) * finalGain);
+        const float mixR = std::tanh((underwaterBusR * uwMix + musicR * musicGain
+                                      + airBusR * airMix + splashBusR) * finalGain);
 
         writeFrame(outPtr, mixL, mixR, channels, sampleFmt);
         outPtr += frameBytes;
@@ -875,7 +914,7 @@ UnderwaterAudioEngine::UnderwaterAudioEngine(QObject* parent, bool startPaused)
     // Создаём синтезатор сразу, чтобы сохранять параметры даже при отсутствии вывода на старте
     m_synthDevice = new UnderwaterSynthDevice(makeDefaultFormat(), this);
     m_synthDevice->setPaused(m_paused);
-    m_synthDevice->setMuted(m_muted);
+    m_synthDevice->setMusicMuted(m_musicMuted);
     m_synthDevice->setMasterVolume(m_volume);
 
     m_deviceSyncTimer.setSingleShot(true);
@@ -1096,6 +1135,10 @@ void UnderwaterAudioEngine::updateState(float camY, float swimSpeed, int biomeIn
     m_synthDevice->setParameters(depthFactor, normSpeed, biomeIndex, aboveWater, timeScale);
 }
 
+void UnderwaterAudioEngine::setWorldSeed(uint32_t seed) {
+    if (m_synthDevice) m_synthDevice->setWorldSeed(seed);
+}
+
 void UnderwaterAudioEngine::setDiverBreathing(bool active, bool exhaling, float breathPhase) {
     if (m_synthDevice) m_synthDevice->setDiverBreathing(active, exhaling, breathPhase);
 }
@@ -1106,9 +1149,9 @@ void UnderwaterAudioEngine::setPaused(bool paused) {
     if (m_synthDevice) m_synthDevice->setPaused(m_paused);
 }
 
-void UnderwaterAudioEngine::toggleMute() {
-    m_muted = !m_muted;
-    if (m_synthDevice) m_synthDevice->setMuted(m_muted);
+void UnderwaterAudioEngine::toggleMusicMute() {
+    m_musicMuted = !m_musicMuted;
+    if (m_synthDevice) m_synthDevice->setMusicMuted(m_musicMuted);
 }
 
 void UnderwaterAudioEngine::adjustVolume(float delta) {

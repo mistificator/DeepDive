@@ -298,7 +298,7 @@ private:
         drawLeaderCallout(p, {456, 356}, {456, 376}, {472, 404},
                           Qt::AlignHCenter | Qt::AlignBottom, "Space", "Ascend", categoryAccent(KeyCategory::Movement));
         drawLeaderCallout(p, {504, 318}, {504, 366}, {565, 452},
-                          Qt::AlignHCenter | Qt::AlignBottom, "M", "Mute Audio", categoryAccent(KeyCategory::RenderAudio));
+                          Qt::AlignHCenter | Qt::AlignBottom, "M", "Toggle Music", categoryAccent(KeyCategory::RenderAudio));
         drawLeaderCallout(p, {552, 280}, {552, 372}, {615, 404},
                           Qt::AlignHCenter | Qt::AlignBottom, "L", "Shadows", categoryAccent(KeyCategory::RenderAudio));
 
@@ -438,7 +438,7 @@ private:
         drawLeaderCallout(p, {dpad.x() - 22, dpad.y()},  {365, 320}, {318, 380},
                           Qt::AlignRight | Qt::AlignVCenter, "D-Pad Left", "Toggle Shadows", categoryAccent(KeyCategory::RenderAudio));
         drawLeaderCallout(p, {dpad.x() + 18, dpad.y() + 6}, {380, 434}, {318, 434},
-                          Qt::AlignRight | Qt::AlignVCenter, "D-Pad Right", "Mute / Unmute", categoryAccent(KeyCategory::RenderAudio));
+                          Qt::AlignRight | Qt::AlignVCenter, "D-Pad Right", "Toggle Music", categoryAccent(KeyCategory::RenderAudio));
 
         // --- Right Column Callouts ---
         drawLeaderCallout(p, {c.x() + 148, c.y() - 114}, {755, 154}, {782, 92},
