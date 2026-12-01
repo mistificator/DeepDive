@@ -1,6 +1,6 @@
 # Deep Dive — Procedural Underwater World Tech Demo
 
-**Deep Dive** is a real-time, 100% procedural 3D underwater exploration tech demo built with **C++20**, **Qt 6**, and **OpenGL 3.3 Core**. Every element in the scene — terrain bathymetry, rock normal/height textures, coral ecosystems, skeletal shipwrecks, marine fauna, dynamic water optics, and the reactive stereo soundscape — is synthesized mathematically on the fly with zero external 3D models, texture assets, or audio files.
+**Deep Dive** is a real-time, 100% procedural 3D underwater and ocean-surface exploration tech demo built with **C++20**, **Qt 6**, and **OpenGL 3.3 / 4.0 Core**. Every element in the scene — volcanic bathymetry, rock normal/height textures, coral ecosystems, skeletal shipwrecks, treasure chests, marine and coastal fauna, anatomically rigged scuba divers, a research bathyscaphe, dual-medium ocean optics, vector app icons, and a reactive stereo soundscape — is synthesized mathematically on the fly with zero external 3D models, texture assets, or audio files.
 
 ---
 <img width="2560" height="1600" alt="image" src="https://github.com/user-attachments/assets/c58e00c5-8859-4b4c-9915-229dcffa0084" />
@@ -12,109 +12,159 @@
 
 ## What You Will See
 
-* **Closed 1.6 × 1.6 km Volcanic Caldera:** A sprawling, fully enclosed underwater basin (`1600 × 1600 m`) surrounded by organic fjord-like perimeter cliffs rising above the ocean surface (`y = +28 m`), preventing the diver from ever swimming into an empty void.
+* **Closed 1.6 × 1.6 km Volcanic Caldera:** A sprawling, fully enclosed ocean basin (`1600 × 1600 m`) surrounded by organic fjord-like perimeter cliffs rising well above the ocean surface (`y = +28 m`), preventing the player from ever swimming into an empty void.
 * **Dramatic Bathymetry & Landmarks:**
   * Intersecting winding canyons, tectonic shelf drops, layered geological terraces, and Voronoi-carved rock crevices.
-  * **22 central rocky spires and sea stacks** — some submerged reefs, others piercing the ocean surface surrounded by animated shoreline foam, swirling lace, reflected ripples, and rising micro-bubbles.
+  * **22 central rocky spires and sea stacks** — some submerged reefs, others piercing the ocean surface with wet rock bands, windswept coastal cliff grass, animated shoreline foam, swirling lace, reflected ripples, and rising micro-bubbles.
   * **5 deep abyssal pits** plunging down to ~`-70 m`, where surface light and caustics fade into near-total darkness.
-* **Diverse Multi-Layered Underwater Flora:**
-  * Dense swaying **giant kelp forests** with animated fronds and subtle bioluminescent specks.
-  * **Seagrass meadows** and **bushy Sargassum algae** carpeting gentler valleys.
-  * Rigid **staghorn branching corals**, multi-tiered **table corals**, and gently swaying **gorgonian sea fans** clinging to rocky slopes and ledges.
-  * **Tube sponge colonies** and **sea anemones** with animated tentacles anchored deeply into flat and gently sloped stone.
-  * **Sunlit plateau greenery islands** — lush emerald-lime moss patches and broad-leafed rosettes dotting shallow terraces near the surface.
-  * **Bioluminescent abyssal sea pens** softly illuminating the dark ledges inside the deep pits.
-* **14 Procedural Shipwrecks (5 Distinct Archetypes):** Galleons (with raised poop decks, stern gallery windows, 3 masts, and bowsprits), sleek brigs, split-in-half hulls (with splintered planks, fallen masts, and swim-through gaps), heavily listing caravels, and wide-bellied merchant nefs. Each wreck is constructed from curved multi-segment ribs (frames), keel, keelson, deck beams, rudder, gunwales, and weathered planking with hull breaches.
-* **Autonomous Marine Ecosystem with Obstacle Avoidance:**
-  * **672 schooling reef fish** (28 schools) swirling around reefs, steering around boulders/wrecks, and parting naturally when the diver swims close.
-  * **26 gliding manta rays** cruising mid-to-upper water layers with sinusoidal wing deformation.
-  * **An autonomous 28-meter humpback whale** cruising high in open water, using multi-ray look-ahead navigation to weave gracefully around spires while singing across the caldera.
-  * **5 deep-sea anglerfish** lurking at the bottom of the 5 abyssal pits. Each predator's swaying bioluminescent lure acts as a real dynamic point light illuminating the dark pit walls and needle-like teeth; when a diver descends within ~60 m, the anglerfish turns its jaws toward the player and holds a tense ambush distance (~10–14 m).
-* **Physically Inspired Ocean Surface & Underwater Atmosphere:**
-  * Viewed from below, a dynamic 3D ocean surface mesh renders **Snell's Window** ($\eta \approx 1.333$, critical angle $\approx 48.6^\circ$), refracted sunlight torn by ripples, glossy **total internal reflection** outside the window, and dynamic contact foam/bubbles where cliffs break the surface.
-  * Spectral underwater fog, slope-aware projected caustics, volumetric god rays, and 2,200 camera-wrapped air bubbles and glowing plankton particles.
+* **Playable Modes & Third-Person Avatars (6 Modes, 4 Camera Views):**
+  * Switch seamlessly (`C` / `L3`) between **1st Person**, **Reef Fish**, **Manta Ray**, a yellow **Research Bathyscaphe** (with a reversing propeller and toggleable twin headlights via `H`), and two 100% procedural **Scuba Divers (Male & Female)** with a 54-bone articulated skeleton, wetsuit accents, fins, tanks, BCD, flexible regulator hose, animated fingers, head look-at tracking, and synchronized exhaled bubble streams.
+  * Cycle 4 smooth orbital camera viewpoints (`Y`) in any third-person mode: **Rear → Front → Side → Far Rear**, with spring-arm obstacle avoidance.
+* **Water-Surface Breaching, Ballistics & Cinematic Bullet-Time:**
+  * Ascend rapidly through the ocean surface while holding **`Shift`** to launch out of the water along a ballistic arc under gravity (`19.5 m/s²`) with automatic **Bullet-Time** (`0.26×` slow-motion at the apex), 3D airborne spray particles, screen-space splashes, and dripping water droplets on the camera lens.
+  * Above the waterline, the scene opens into a sunlit noon sky with drifting procedural cumulus clouds, atmospheric haze, two-sided ocean reflections, and crisp surf acoustics.
+* **Diverse Multi-Layered Flora:**
+  * Swaying **giant kelp forests** with bioluminescent specks, **seagrass meadows**, **bushy Sargassum**, **staghorn** and **table corals**, **gorgonian sea fans**, **tube sponge colonies**, animated **sea anemones**, sunlit plateau moss & rosettes, **bioluminescent abyssal sea pens**, and wind-blown **coastal grass** on emergent rock ledges.
+* **14 Procedural Shipwrecks (5 Archetypes) & Sunken Treasure:**
+  * Galleons, sleek brigs, split-in-half hulls with swim-through gaps, listing caravels, and merchant nefs built from curved ribs, keels, deck beams, rudders, masts, and breached planking.
+  * Open and shattered **wooden treasure chests** with metallic fittings and spilled gold coins resting around wreck sites.
+* **Autonomous Underwater & Coastal Ecosystem:**
+  * **672 schooling reef fish** (28 schools) swirling around reefs, steering around obstacles, and parting naturally when approached.
+  * **26 gliding manta rays** cruising mid-to-upper water layers with sinusoidal wing deformation and mutual collision avoidance.
+  * **An autonomous 28-meter humpback whale** navigating high open water around spires, periodically surfacing with spray plumes and singing across the caldera.
+  * **5 deep-sea anglerfish** guarding the abyssal pits, whose swaying bioluminescent lures act as real dynamic point lights; approaching within ~`60 m` triggers an ambush stance at `10–14 m`.
+  * **Soaring seagulls** wheeling high above the caldera cliffs with alternating flap-and-glide cycles, and **coastal crabs** scuttling across emergent and shallow rocky shelves.
 * **4 Switchable Biomes:** *Tropical Reef (Vibrant)* (default), *Kelp Reef (Emerald)*, *Purple Grotto*, and *Abyssal Trench*.
-* **Live Telemetry HUD (Toggleable):** Displays GPU/VRAM info, MSAA level, shadows, PostFX, audio, gamepad status, FPS, visible chunk/LOD distribution, rendered triangle count, visible fauna per LOD, dive depth, radial position, and collision indicator.
+* **Pause Menu, Photo Mode & Live Telemetry HUD:**
+  * **`Esc`** (or **`Start`** on gamepad, or losing window focus) opens the **Pause Menu**, freezing simulation and smoothly fading audio out, with **Resume**, **Photo Mode**, an interactive visual **Controls** diagram, and **Exit**.
+  * **Photo Mode** keeps the world frozen while letting you fly the camera freely and capture clean PNG screenshots (`F12` → `Pictures/DeepDive/`).
+  * Toggleable **Telemetry HUD** (`` ` ``) displays GPU/OpenGL version, MSAA, Tessellation, Shadows, PostFX, Audio, Gamepad status, FPS, chunk/LOD distribution, rendered triangles, visible fauna counts, active camera/avatar/headlight state, depth/altitude, bullet-time/collision flags, seed, and biome.
 
 ---
 
 ## Controls
 
+Keyboard shortcuts are resolved by **physical hardware scan codes** on Windows (PS/2 Set 1), Linux (X11/Wayland `evdev`), and macOS (ANSI keycodes), so movement and hotkeys work identically regardless of the active OS keyboard layout (Cyrillic, Greek, AZERTY, CJK, etc.).
+
 ### Keyboard & Mouse
 
-Camera look is **free-look by default** (no need to hold the left mouse button): moving the mouse inside the focused window rotates the camera seamlessly.
+Camera look is **free-look by default** whenever the window is active in Playing or Photo Mode.
 
 | Input | Action |
 | :--- | :--- |
 | **Mouse Move** | Free-look camera |
-| **Left Click** | Re-capture mouse cursor if previously released |
-| **`W` / `A` / `S` / `D`** | Swim forward / strafe left / swim backward / strafe right |
+| **`W` / `A` / `S` / `D`** | Swim forward / strafe left / swim backward (reverse stroke / reverse propeller) / strafe right |
 | **`Space` / `Ctrl`** | Ascend / Descend vertically |
-| **`Shift`** | High-speed sprint (for traversing the 1.6 km caldera) |
-| **`` ` `` / `~` / `ё`** | Toggle HUD telemetry overlay |
+| **`Shift`** | High-speed sprint (hold while ascending through the surface to breach + trigger Bullet-Time) |
+| **`C`** | Cycle 3rd-person view / avatar (`1st Person` → `Fish` → `Manta` → `Bathyscaphe` → `Diver M` → `Diver F`) |
+| **`Y`** | Cycle 3rd-person camera position (`Rear` → `Front` → `Side` → `Far Rear`) |
+| **`H`** | Toggle Bathyscaphe twin headlights |
+| **`` ` `` / `~` / `ё`** | Toggle HUD telemetry overlay *(hides hint bar in Photo Mode)* |
 | **`B`** | Cycle biome palette (4 biomes) |
 | **`R`** | Regenerate world with a new random seed |
 | **`L`** | Toggle soft directional shadows |
 | **`P`** | Toggle Post-Processing pipeline (Bloom, God Rays, lens optics, ACES, vignette) |
-| **`F`** | Toggle wireframe mode (useful for inspecting terrain & prop LOD) |
+| **`F`** | Toggle wireframe mode (inspect terrain, prop & tessellation LOD) |
+| **`T`** | Toggle OpenGL 4.0 hardware tessellation *(when supported by GPU)* |
 | **`K`** | Summon the humpback whale nearby and trigger a whale call |
 | **`M`** | Mute / unmute audio |
 | **`+` (`=`) / `-`** | Increase / decrease audio volume |
-| **`V`** | Toggle frame pacing timer interval |
-| **`Esc`** | First press releases mouse cursor; second press exits the application |
+| **`Alt + Enter`** | Toggle fullscreen / windowed mode |
+| **`F12`** | Save PNG screenshot *(Photo Mode)* |
+| **`Esc`** | Open / close Pause Menu *(exits Photo Mode back to Pause Menu; also pauses automatically on focus loss)* |
+
+*In the Pause Menu:* **`W`/`S`** or **`↑`/`↓`** navigate items, **`A`/`D`**, **`←`/`→`**, or **`Tab`** switch Controls diagram tabs, **`Enter`/`Space`** confirms, and **`Esc`** goes back / resumes.
 
 ### Gamepad (XInput & USB HID Fallback)
 
-Supports **XInput** controllers (Xbox, 8BitDo, Steam Input, etc.) with **haptic rumble** on collisions and whale summons, plus a **Windows Multimedia (`WinMM`)** fallback for generic USB/DirectInput controllers.
+Supports **XInput** controllers (Xbox, 8BitDo, Steam Input, etc.) with **haptic rumble** on collisions, surface breach/splashdown, and whale summons, plus a **Windows Multimedia (`WinMM`)** fallback for generic USB/DirectInput controllers.
 
-| Control | Action |
-| :--- | :--- |
-| **Left Stick** | Swim forward / backward / strafe (analog speed with radial deadzone) |
-| **Right Stick** | Look around (non-linear response curve for fine aim + fast turns) |
-| **`RT` / `A`** *(Cross)* | Ascend vertically |
-| **`LT` / `B`** *(Circle)* | Descend vertically |
-| **`L3` or `RB`** *(R1)* | Sprint |
-| **`LB`** *(L1)* | Summon humpback whale (+ haptic rumble) |
-| **`Y`** *(Triangle)* | Cycle biome palette |
-| **`X`** *(Square)* | Toggle Post-Processing pipeline |
-| **`Back / View`** *(Share)* | Toggle HUD overlay |
-| **`Start / Menu`** *(Options)* | Regenerate world with a new seed |
-| **`D-Pad Left`** | Toggle shadows *(XInput)* |
-| **`D-Pad Right`** | Mute / unmute audio *(XInput)* |
-| **`D-Pad Up / Down`** | Audio volume + / - *(XInput)* |
+| Control | Playing Mode | Pause Menu / Photo Mode |
+| :--- | :--- | :--- |
+| **Left Stick** | Swim forward / backward / strafe (radial deadzone) | Navigate menu *(Pause)* / Move camera *(Photo)* |
+| **Right Stick** | Look around (non-linear response curve) | Look around *(Photo)* |
+| **`RT` / `A`** *(Cross)* | Ascend vertically | Confirm selection *(Pause)* / Save screenshot *(Photo)* |
+| **`LT` / `B`** *(Circle)* | Descend vertically | Back / Resume *(Pause)* / Return to menu *(Photo)* |
+| **`RB`** *(R1)* | Sprint | Next Controls tab *(Pause)* / Fast camera *(Photo)* |
+| **`LB`** *(L1)* | Summon humpback whale (+ haptic rumble) | Previous Controls tab *(Pause)* |
+| **`L3`** *(Left Stick Click)* | Cycle 3rd-person view / avatar (`C`) | — |
+| **`R3`** *(Right Stick Click)* | Toggle wireframe mode (`F`) | — |
+| **`Y`** *(Triangle)* | Cycle biome palette | — |
+| **`X`** *(Square)* | Toggle Post-Processing pipeline | — |
+| **`Back / View`** *(Share)* | Toggle HUD overlay | Toggle hint bar *(Photo)* |
+| **`Start / Menu`** *(Options)* | Open Pause Menu | Resume *(Pause)* / Return to menu *(Photo)* |
+| **`D-Pad Left / Right`** | Toggle shadows / Mute audio | Switch tabs *(Pause)* |
+| **`D-Pad Up / Down`** | Audio volume + / - | Navigate menu *(Pause)* |
 
 ---
 
 ## Mathematical & Algorithmic Techniques
 
 ### 1. Procedural Terrain, Architecture & Texture Synthesis
-* **Value Noise & Fractional Brownian Motion (fBm):** Multi-octave 3D lattice [Value noise](https://en.wikipedia.org/wiki/Value_noise) blended with [Smoothstep](https://en.wikipedia.org/wiki/Smoothstep) interpolation and inter-octave domain rotations to build macro-scale seafloor undulations and organic caldera boundaries ([Fractional Brownian motion](https://en.wikipedia.org/wiki/Fractional_Brownian_motion)).
-* **Domain Warping & Ridged Multifractals:** Low-frequency fBm offsets feed back into sampling coordinates to carve twisting canyon channels and coastal fjords. Inverted absolute noise octaves (`1 - |n|`, squared and weighted) create sharp underwater ridges, crags, and faceted central spires.
+* **Value Noise & Fractional Brownian Motion (fBm):** Multi-octave 3D lattice [Value noise](https://en.wikipedia.org/wiki/Value_noise) blended with [Smoothstep](https://en.wikipedia.org/wiki/Smoothstep) interpolation and inter-octave domain rotations builds macro-scale seafloor undulations and organic caldera boundaries ([Fractional Brownian motion](https://en.wikipedia.org/wiki/Fractional_Brownian_motion)).
+* **Domain Warping & Ridged Multifractals:** Low-frequency fBm offsets feed back into sampling coordinates to carve twisting canyon channels and coastal fjords. Inverted absolute noise octaves (`1 - |n|`, squared and weighted) create sharp ridges, crags, and faceted central spires.
 * **Voronoi / Worley Cellular Noise:** Distance-to-edge metrics ($F_2 - F_1$) generate sharp tectonic fissures in the terrain and fracture lines in the procedural 1024×1024 tileable rock height/normal map ([Worley noise](https://en.wikipedia.org/wiki/Worley_noise), [Voronoi diagram](https://en.wikipedia.org/wiki/Voronoi_diagram)).
-* **Geological Terracing & Padded Central-Difference Normals:** Elevation values are partially quantized via smoothstep stair functions to form natural rock ledges. Each chunk evaluates a padded `51 × 51` local height cache for its `48 × 48` grid and computes normals via central [Finite differences](https://en.wikipedia.org/wiki/Finite_difference), avoiding seam discontinuities while cutting terrain build time by ~4.5× across `std::thread` workers.
-* **Parametric Shipwreck Lofting:** Hull silhouettes are generated analytically from longitudinal beam curves (ogival bow tapering + transom stern narrowing), sheer lines (forecastle/poop deck lift), and curved cross-sectional ribs with classic sailing-ship tumblehome. Deterministic hashing removes planks and upper rib segments in localized breach zones to expose the internal wooden skeleton.
+* **Geological Terracing & Padded Central-Difference Normals:** Elevation values are partially quantized via smoothstep stair functions to form natural rock ledges. Each chunk evaluates a padded `51 × 51` local height cache for its `48 × 48` grid and computes normals via central [Finite differences](https://en.wikipedia.org/wiki/Finite_difference), avoiding seam discontinuities while accelerating world generation across `std::thread` workers.
+* **Parametric Shipwreck Lofting:** Hull silhouettes are generated analytically from longitudinal beam curves (ogival bow tapering + transom stern narrowing), sheer lines, and curved cross-sectional ribs with sailing-ship tumblehome. Deterministic hashing removes planks and upper rib segments in localized breach zones to expose the internal wooden skeleton.
+* **CPU/GPU Synchronized Ocean Waves:** The 4-harmonic directional wave equation in `ProcMath::sampleWaterWaveHeight(x, z, t)` (`Noise.h`) is mirrored identically in the water vertex and tessellation evaluation shaders so breaching, splashdown, and camera waterline transitions match the visible wave crests exactly.
 
-### 2. Chunked Multi-Tier LOD & Frustum Culling
-* **4-Level Terrain LOD with Anti-Crack Skirts:** The `1600 × 1600 m` caldera is divided into `20 × 20 = 400` chunks (`80 × 80 m` each, `48 × 48` cells at LOD0 $\Rightarrow$ `1.67 m` vertex spacing). All terrain vertices reside in a single VBO, while 4 shared LOD index buffers (strides `1, 2, 4, 8`) are drawn per chunk via `glDrawElementsBaseVertex`. Downward border skirts (`14 m` drop) seal gaps between adjacent chunks at different LODs ([Level of detail](https://en.wikipedia.org/wiki/Level_of_detail_(computer_graphics))).
-* **Discrete Prop & Fauna LOD + Hysteresis:** Boulders, kelp, reef flora, and all four fauna types use 2-level discrete LODs. Distance thresholds incorporate a [Hysteresis](https://en.wikipedia.org/wiki/Hysteresis) deadband ($\pm 6\text{–}12\text{ m}$) so geometry never flickers or pops when swimming near a transition boundary.
-* **Gribb–Hartmann Frustum Culling:** Six normalized clip planes are extracted directly from the View-Projection matrix and tested against bounding spheres for chunks and fauna — independently for both the main camera pass and the shadow map pass ([Viewing frustum](https://en.wikipedia.org/wiki/Viewing_frustum)).
+### 2. Procedural Human Anatomy, 54-Bone Rigging & Animation
+* **Anatomically Dimorphic Parametric Lofting (`HumanMeshGenerator` + `DiverMeshGenerator`):** Both Male and Female scuba divers are sculpted purely mathematically from parametric cross-sectional ellipses/superellipses and smooth joint blends — encoding skeletal and silhouette dimorphism (height, shoulder breadth, torso taper, waist/hip curves, leg spacing, and anatomical wetsuit paneling) with zero external meshes.
+* **54-Bone Hierarchical Skeleton & GPU Linear-Blend Skinning:** A unified 54-bone rig (`uBones[64]` in `ShadersDiver.h`) covers the spine & head (6 bones), arms (8 bones), 5 articulated 3-phalanx fingers per hand (30 bones), and legs + flexible 2-segment fin blades (10 bones). Smoothstep analytical skin weights eliminate joint pinching, while rigid scuba tanks stay locked to the `Chest` bone and the flexible regulator hose interpolates smoothly between `Chest` and `Head`.
+* **Procedural Swimming Kinematics (`DiverAnimator`):** Computes phase-lagged travelling-wave fin kicks (`Thigh → Shin → Foot → FinMid → FinTip`), forward/reverse arm strokes (including active back-paddle when pressing `S`), trailing finger curl waves, body pitch/bank alignment with velocity, and anatomically clamped `Neck` + `Head` look-at tracking toward nearby whales, shipwrecks, and anglerfish.
 
-### 3. Collision Detection & Autonomous AI Steering
-* **Uniform Spatial Grid ($O(1)$ Broad-Phase):** Static boulder `SphereCollider`s and shipwreck `OBBCollider`s are binned into a `20 × 20` spatial grid matching the world chunks ([Bounding volume](https://en.wikipedia.org/wiki/Bounding_volume)).
-* **Sphere-vs-OBB & Terrain Sliding:** Shipwreck collisions compute the exact closest point on an Oriented Bounding Box by projecting the query sphere into the box's orthonormal local basis. Combined with analytical heightfield + 4-probe lateral cliff checks and iterative tangent velocity projection, both the diver and fauna slide smoothly along rock walls, boulders, and hulls without clipping ([Collision detection](https://en.wikipedia.org/wiki/Collision_detection)).
-* **Autonomous Steering & Look-Ahead Navigation:**
-  * *Fish & Manta Rays:* Home-orbiting, tangential swirling, player-fleeing (for small fish), and forward-probe obstacle avoidance inspired by [Boids](https://en.wikipedia.org/wiki/Boids).
-  * *Humpback Whale:* High-altitude open-water waypoint selection paired with a 5-ray × 3-distance horizontal clearance fan (`0°`, `±24°`, `±52°` out to `76 m`), explicit central-spire keep-out fields, and strictly rate-limited yaw/pitch/bank smoothing.
-  * *Abyssal Anglerfish:* Patrols the floor of its pit and transitions to an ambush state when the diver approaches within `60 m`, rotating its jaws and glowing lure toward the player while maintaining a `10–14 m` standoff distance.
+### 3. Chunked Multi-Tier LOD, Hardware Tessellation & Frustum Culling
+* **4-Level Terrain LOD with Anti-Crack Skirts:** The `1600 × 1600 m` caldera is divided into `20 × 20 = 400` chunks (`80 × 80 m` each, `48 × 48` cells at LOD0 $\Rightarrow$ `1.67 m` vertex spacing). All terrain vertices reside in a single VBO, drawn with 4 shared LOD index buffers (strides `1, 2, 4, 8`) via `glDrawElementsBaseVertex` and `14 m` downward skirts to seal LOD borders ([Level of detail](https://en.wikipedia.org/wiki/Level_of_detail_(computer_graphics))).
+* **Optional OpenGL 4.0 Adaptive Hardware Tessellation (`T`):** When an OpenGL 4.0+ context is available, `GL_PATCHES` shaders dynamically subdivide near-field geometry:
+  * *Terrain (`EnvTess*`, factor `1..6`):* Edge-midpoint distance scaling fading smoothly to `1.0` before the LOD0→LOD1 boundary, with triplanar 3D displacement sampled from `uRockTex.a`.
+  * *Boulders, Corals & Fauna (`InstPropTess*`, `FaunaTess*`, factor `1..5`):* Phong silhouette smoothing guarded by a per-edge `creaseGuard` (depending only on each edge's two vertices and normals) to prevent cracking on sharp rock creases and fish snouts.
+  * *Ocean Surface (`WaterTess*`, factor `1..6`):* Subdivides the polar wave mesh and injects fine near-field capillary ripples directly in the Tessellation Evaluation Shader.
+* **Discrete Prop & Fauna LOD + Hysteresis:** Boulders, kelp, flora, and fauna use 2-level discrete LODs with a [Hysteresis](https://en.wikipedia.org/wiki/Hysteresis) deadband ($\pm 6\text{–}12\text{ m}$) to eliminate transition popping.
+* **Gribb–Hartmann Frustum Culling:** Six normalized clip planes extracted from the View-Projection matrix cull chunks and fauna independently for both the main pass and the shadow map pass ([Viewing frustum](https://en.wikipedia.org/wiki/Viewing_frustum)).
 
-### 4. Rendering, Underwater Optics & Shaders
-* **GPU Hardware Instancing & Vertex-Shader Animation:** Hundreds of fish, mantas, anglerfish, and the whale are batched per LOD using `glDrawElementsInstanced` with compact per-instance buffers (`posScale`, `rotPhase`, `pitchTint`). Tail undulation, manta wing flapping, whale spine waves, kelp currents, and anglerfish lure sway are evaluated entirely in the vertex shader ([Geometry instancing](https://en.wikipedia.org/wiki/Geometry_instancing)).
-* **Derivative-Corrected Triplanar Mapping & Slope-Aware Caustics:** Terrain uses triplanar [Normal mapping](https://en.wikipedia.org/wiki/Normal_mapping) with hardware [Mipmapping](https://en.wikipedia.org/wiki/Mipmap) and up to 16× [Anisotropic filtering](https://en.wikipedia.org/wiki/Anisotropic_filtering). Fragment shaders compute true triangle face normals via `dFdx(vWorldPos) × dFdy(vWorldPos)` to eliminate stretched vertical textures and caustic streaks on sheer cliffs. Animated [Caustics](https://en.wikipedia.org/wiki/Caustic_(optics)) are projected along the sun direction and attenuated smoothly by surface slope, depth, and shadows.
-* **Texel-Snapped Soft Shadows (16-Tap Vogel Disk):** The orthographic shadow frustum snaps to world-space texel increments to prevent swimming-induced shadow shimmer ([Shadow mapping](https://en.wikipedia.org/wiki/Shadow_mapping)). Fragment shading performs a 4-sample blocker search to estimate penumbra radius followed by 16-tap [Percentage-closer filtering](https://en.wikipedia.org/wiki/Percentage-closer_filtering) distributed along a per-fragment-rotated Vogel spiral based on the [Golden angle](https://en.wikipedia.org/wiki/Golden_angle) ($\approx 2.4\text{ rad}$).
-* **3D Ocean Surface — Snell's Window, Fresnel & Shoreline Foam:** A camera-centered concentric polar wave mesh (`72` non-linear rings × `96` sectors) displaces 4 directional ocean swells in the vertex shader. The fragment shader evaluates [Snell's law](https://en.wikipedia.org/wiki/Snell%27s_law) ($\eta = 1.3333$) and the full dielectric [Fresnel equations](https://en.wikipedia.org/wiki/Fresnel_equations): rays steeper than the critical angle ($48.6^\circ$) refract into [Snell's window](https://en.wikipedia.org/wiki/Snell%27s_window), while shallower angles undergo [Total internal reflection](https://en.wikipedia.org/wiki/Total_internal_reflection) to mirror the deep water below. A pre-water depth blit lets the water shader reconstruct the exact 3D distance to intersecting cliffs, generating surf foam lace, micro-bubbles, and concentric reflected ripples along the waterline.
-* **Beer–Lambert Spectral Attenuation:** Underwater fog uses wavelength-dependent exponential transmittance $\mathbf{T}(d) = \exp(-d \cdot \sigma \cdot [1.85, 1.06, 0.86])$, absorbing red light rapidly while preserving cyan/blue clarity ([Beer–Lambert law](https://en.wikipedia.org/wiki/Beer%E2%80%93Lambert_law)).
-* **Dynamic Bioluminescent Point Lights:** Each frame, the CPU mirrors the vertex shader's `rotY * rotX * rotZ` rotation and lure oscillation to upload exact world-space coordinates (`uLurePos[8]`) of nearby anglerfish lures as dynamic point lights for both environment and fauna shaders.
-* **HDR Post-Processing Pipeline:** Renders into an 8× [MSAA](https://en.wikipedia.org/wiki/Multisample_anti-aliasing) `RGBA16F` [HDR](https://en.wikipedia.org/wiki/High-dynamic-range_rendering) FBO, resolves color and depth, runs a 2-iteration separable [Gaussian blur](https://en.wikipedia.org/wiki/Gaussian_blur) for [Bloom](https://en.wikipedia.org/wiki/Bloom_(shader_effect)) (skipped completely when PostFX is toggled off), composites depth-based turbidity blur, radial screen-space god rays, mask-edge [Chromatic aberration](https://en.wikipedia.org/wiki/Chromatic_aberration), subtle underwater lens refraction, vignetting, and [ACES](https://en.wikipedia.org/wiki/Academy_Color_Encoding_System) filmic [Tone mapping](https://en.wikipedia.org/wiki/Tone_mapping).
+### 4. Collision Detection, Ballistics & Autonomous AI Steering
+* **Uniform Spatial Grid ($O(1)$ Broad-Phase):** Static boulder `SphereCollider`s and shipwreck / rock-ledge `OBBCollider`s are binned into a `20 × 20` spatial grid matching the world chunks ([Bounding volume](https://en.wikipedia.org/wiki/Bounding_volume)).
+* **Multi-Sphere Avatar Collisions & Sphere-vs-OBB Sliding:** Divers, the bathyscaphe, and the manta avatar use multi-sphere collision hulls tested against analytical heightfields, lateral cliff probes, boulder spheres, and Oriented Bounding Boxes (exact closest point in local orthonormal box space), preventing heads, tanks, or hulls from clipping into rock ledges or wrecks. Mutual fauna-vs-player and fauna-vs-fauna resolution keeps schools, mantas, and the whale physically separated ([Collision detection](https://en.wikipedia.org/wiki/Collision_detection)).
+* **Decoupled Time-Scaling (`realDt` vs `simDt`):** During surface breaches, `simDt = realDt * timeScale` slows ballistic physics, waves, fauna, and shader animations down to `0.26×`, while camera rotation, HUD, and lens-effect decay stay responsive at full `realDt`.
+* **Autonomous Steering:**
+  * *Fish & Mantas:* Home-orbiting, tangential swirling, player-fleeing (small fish), and forward-probe obstacle avoidance inspired by [Boids](https://en.wikipedia.org/wiki/Boids).
+  * *Humpback Whale:* High-altitude waypoint selection paired with a 5-ray × 3-distance horizontal clearance fan (`0°`, `±24°`, `±52°` out to `76 m`) checking both spheres and OBB rock ledges, spire keep-out fields, periodic surface-breaching arcs, and rate-limited yaw/pitch/bank smoothing.
+  * *Abyssal Anglerfish, Seagulls & Crabs:* Anglerfish patrol pit floors and pivot into a `10–14 m` ambush standoff when approached within `60 m`; seagulls circle emergent spires with banked turns; crabs patrol valid shallow/emergent shelves while avoiding OBB rock slabs and wrecks.
+
+### 5. Rendering, Dual-Medium Optics & Volumetric Shaders
+* **GPU Hardware Instancing & Vertex-Shader Animation:** Fish, mantas, anglerfish, the whale, seagulls, crabs, kelp, and props are batched with `glDrawElementsInstanced`. Spine waves, wing flaps, crab leg scuttling, kelp currents, coastal grass wind, and lure sway run entirely on the GPU ([Geometry instancing](https://en.wikipedia.org/wiki/Geometry_instancing)).
+* **Derivative-Corrected Triplanar Mapping & Slope-Aware Caustics:** Terrain uses triplanar [Normal mapping](https://en.wikipedia.org/wiki/Normal_mapping) with hardware [Mipmapping](https://en.wikipedia.org/wiki/Mipmap) and up to 16× [Anisotropic filtering](https://en.wikipedia.org/wiki/Anisotropic_filtering). True face normals (`dFdx(vWorldPos) × dFdy(vWorldPos)`) prevent texture stretching and vertical caustic streaks on cliffs. Animated [Caustics](https://en.wikipedia.org/wiki/Caustic_(optics)) attenuate smoothly with slope, depth, and shadows, and disable automatically above the waterline.
+* **Texel-Snapped Soft Shadows (16-Tap Vogel Disk):** The `2048 × 2048` orthographic shadow frustum snaps to world-space texel increments ([Shadow mapping](https://en.wikipedia.org/wiki/Shadow_mapping)). Shading combines a 4-tap blocker search with 16-tap [Percentage-closer filtering](https://en.wikipedia.org/wiki/Percentage-closer_filtering) rotated per fragment along a [Golden angle](https://en.wikipedia.org/wiki/Golden_angle) Vogel spiral.
+* **True Volumetric God Rays (Analytical Ray-Marched Cones):** Light shafts are rendered as GPU-instanced closed 3D truncated cones with `GL_CULL_FACE` (`GL_FRONT`) and depth testing disabled so every covered pixel executes once — even when swimming inside a beam. The fragment shader computes the exact ray-cone interval $[t_0, t_1]$, clips it against the pre-pass scene depth texture (`m_sceneDepthTex`) for soft terrain intersections, integrates radial density $(1 - r^2)^2$, modulates animated caustic filaments from `uRockTex`, and samples `uShadowMap` so cliffs, wrecks, and the whale carve volumetric shadows through the beams.
+* **Two-Sided 3D Ocean Surface:** A camera-centered polar wave mesh (`72` non-linear rings × `96` sectors) adapts to camera elevation:
+  * *From below:* [Snell's law](https://en.wikipedia.org/wiki/Snell%27s_law) ($\eta = 1.3333$) and dielectric [Fresnel equations](https://en.wikipedia.org/wiki/Fresnel_equations) render [Snell's window](https://en.wikipedia.org/wiki/Snell%27s_window) ($48.6^\circ$ critical angle) surrounded by [Total internal reflection](https://en.wikipedia.org/wiki/Total_internal_reflection) and depth-reconstructed shoreline foam.
+  * *From above:* Dielectric Fresnel ($F_0 = 0.02$), daytime sky & cloud reflection, sparkling sun glitter across crests, shallow turquoise water refraction via `uSceneDepthTex`, subsurface wave-crest glow, and surf/whale foam trails.
+* **Beer–Lambert Spectral Attenuation & Dynamic Lights:** Underwater fog applies wavelength-dependent transmittance $\mathbf{T}(d) = \exp(-d \cdot \sigma \cdot [1.85, 1.06, 0.86])$ ([Beer–Lambert law](https://en.wikipedia.org/wiki/Beer%E2%80%93Lambert_law)), transitioning to crisp daytime aerial perspective above water. Up to 8 anglerfish lures (`uLurePos[8]`) and the Bathyscaphe's twin spotlight cones act as real-time dynamic lights across environment, fauna, and diver shaders.
+* **HDR Post-Processing Pipeline:** Renders into an 8× [MSAA](https://en.wikipedia.org/wiki/Multisample_anti-aliasing) `RGBA16F` [HDR](https://en.wikipedia.org/wiki/High-dynamic-range_rendering) FBO, resolves color and depth, runs separable [Gaussian blur](https://en.wikipedia.org/wiki/Gaussian_blur) for [Bloom](https://en.wikipedia.org/wiki/Bloom_(shader_effect)), composites depth turbidity, screen-space god rays, mask-edge [Chromatic aberration](https://en.wikipedia.org/wiki/Chromatic_aberration), waterline splash/foam overlays, dripping lens droplets above water, subtle bullet-time framing, vignetting, and [ACES](https://en.wikipedia.org/wiki/Academy_Color_Encoding_System) filmic [Tone mapping](https://en.wikipedia.org/wiki/Tone_mapping).
+
+---
+
+## Procedural Audio Synthesis
+
+All sound is generated in real time by `UnderwaterAudioEngine` / `UnderwaterSynthDevice` (`src/UnderwaterAudio.h`, `src/UnderwaterAudio.cpp`) as a continuous stereo [PCM](https://en.wikipedia.org/wiki/Pulse-code_modulation) stream ([Procedural audio](https://en.wikipedia.org/wiki/Procedural_audio)).
+
+### Engine Architecture, Cross-Platform PCM & Hot-Swap Devices
+* **Sample-Rate-Independent Lock-Free DSP:** The render thread publishes depth, swim speed, biome, above-water state, bullet-time scale, diver breathing phase, volume, pause/mute flags, and whale/splash triggers via `std::atomic` variables. Inside `readData()`, all parameter smoothers, Brownian noise integration (with RMS gain compensation), and reverb feedback damping use exponential $1 - e^{-\Delta t / \tau}$ coefficients so timbre and decay stay identical across `44.1`, `48`, `96`, and `192 kHz` devices. Fast 32-bit [Xorshift](https://en.wikipedia.org/wiki/Xorshift) noise and Chamberlin [State variable filters](https://en.wikipedia.org/wiki/State_variable_filter) (`BiquadSVF`, with `NaN`/`Inf` and denormal guards) run with zero allocations or locks.
+* **Safe Multi-Format PCM Output (`Float` / `Int32` / `Int16` / `UInt8`):** Output buffers are pre-filled with format-accurate silence (`0x00` or `0x80` for `UInt8`) to keep extra surround/DAC channels quiet, mono devices receive an explicit `(L + R) / 2` downmix, and samples are written via `std::memcpy` for safe alignment on ARM64 and x86_64.
+* **Automatic Device Hot-Swap & Recovery:** Monitors `QMediaDevices::audioOutputsChanged` (debounced at `180 ms`) and `QAudioSink::stateChanged`. Plugging in or removing headphones, USB DACs, or Bluetooth headsets (or starting without an audio device) seamlessly reconfigures the synthesizer with a `180 ms` click-free fade-in and exponential retry backoff — while leaving unaffected streams uninterrupted.
+* **Smooth S-Curve Envelopes:** Hermite smoothstep ramps eliminate clicks on startup (`0.75 s`), pause/resume (`0.28 s` / `0.42 s`), mute (`0.22 s`), and device hot-swap (`0.18 s`); DSP freezes cleanly once pause fade-out reaches zero.
+
+### Dual-Medium Synthesis Layers
+A fast `~35 ms` click-free crossfade driven by camera elevation switches smoothly between the underwater and above-water buses:
+1. **Hydrostatic Ocean Rumble (Brownian Noise + Depth-Modulated SVF):** Stereo [Brownian noise](https://en.wikipedia.org/wiki/Brownian_noise) filtered through dual SVFs ($Q = 0.65$) whose cutoff drops from ~`160 Hz` near the surface to a `65 Hz` sub-bass rumble in the depths under asynchronous stereo [LFOs](https://en.wikipedia.org/wiki/Low-frequency_oscillation).
+2. **Hydrodynamic Swim Whoosh:** Velocity-mapped stereo SVFs (`160–480 Hz`, 70% band-pass + 30% low-pass) simulating water rushing past the diver.
+3. **Synchronized Scuba Regulator Breathing:** Active in Diver modes underwater and phase-locked to `DiverAnimator::breathPhase()` — a soft high-passed second-stage valve inhale (`980–1500 Hz`) followed by a fluttering low-mid exhaust (`240–450 Hz`) that triggers real bursts of polyphonic bubbles.
+4. **Polyphonic Air Bubbles (20-Voice Minnaert Chirp Pool):** Inspired by [Minnaert resonance](https://en.wikipedia.org/wiki/Minnaert_resonance), 20 voices render 2-harmonic exponentially decaying sine bursts (`35–90 ms`) with upward frequency [Chirps](https://en.wikipedia.org/wiki/Chirp) and random stereo panning.
+5. **Humpback Whale Vocalizations (FM + Additive Synthesis):** Autonomous (`11–22 s`) or triggered (`K` / `LB`). Combines 3 procedural pitch contours, `4.8 Hz` vibrato, [Frequency modulation synthesis](https://en.wikipedia.org/wiki/Frequency_modulation_synthesis), and [Additive synthesis](https://en.wikipedia.org/wiki/Additive_synthesis) (`1×`, `2.003×`, `3.01×` partials).
+6. **Biome-Reactive Harmonic Pad:** 4-voice LFO-modulated additive chord drone tailored to each biome (*Reef `A2 Asus2`*, *Purple Grotto `G2/Dsus4`*, *Abyssal Trench `D2` dark fifth*).
+7. **Canyon Ping-Pong Reverb:** Asymmetric cross-coupled [Delay](https://en.wikipedia.org/wiki/Delay_(audio_effect)) (`390 ms` L, `530 ms` R, `0.56` feedback) with sample-rate-invariant low-pass damping modeling high-frequency absorption in water.
+8. **Above-Water Surf, Sea Breeze & Seagulls:** Two-band wave surf (warm low-mid swell body + high-frequency foam hiss modulated by dual ocean-swell LFOs), speed-reactive sea breeze/flight wind, and a 2-voice multi-syllable **seagull synthesizer** (4-harmonic formant-filtered calls with natural `58 Hz` rasp and descending glides).
+9. **Water Breach & Splashdown Synthesizer + `tanh` Limiter:** 2-voice transient bus generating crisp spray cascades + film-break pops on exit and heavy low-end impact thumps + bubble bursts on splashdown, all mastered through a hyperbolic tangent ($\tanh$) soft-clipping [Waveshaper](https://en.wikipedia.org/wiki/Waveshaper).
 
 ---
 
@@ -122,65 +172,86 @@ Supports **XInput** controllers (Xbox, 8BitDo, Steam Input, etc.) with **haptic 
 
 | Layer | Technology / Specification |
 | :--- | :--- |
-| **Language & Concurrency** | C++20, multithreaded world & procedural texture generation (`std::thread`) |
-| **Framework & Windowing** | Qt 6 (`Widgets`, `OpenGL`, `OpenGLWidgets`, `Multimedia`, `QPainter` HUD) |
-| **Graphics API & Shaders** | OpenGL 3.3 Core Profile, GLSL `#version 330 core` (10 linked shader programs) |
+| **Language & Concurrency** | C++20 (+ Objective-C++ on macOS), multithreaded world & procedural texture generation (`std::thread`) |
+| **Framework & Windowing** | Qt 6 (`Widgets`, `OpenGL`, `OpenGLWidgets`, `Multimedia`), non-blocking stepped startup & native vector icon generator (`AppIcon.h` / `IconGenerator.cpp`) |
+| **Graphics API & Shaders** | OpenGL 3.3 Core baseline + automatic OpenGL 4.0 Core hardware tessellation (`#version 330 core` / `#version 400 core`) |
 | **Framebuffers & Precision** | 8× MSAA `RGBA16F` + `DEPTH24` main FBO; `RGBA16F` resolve & half-res ping-pong Bloom FBOs; `2048 × 2048` `DEPTH24` shadow map FBO |
 | **Procedural Textures** | 1024×1024 `RGBA8` tileable normal/height atlas with mipmaps and up to 16× anisotropic filtering |
-| **GPU Discovery & Scoring** | Win32 **DXGI 1.6** (`IDXGIFactory6::EnumAdapterByGpuPreference` with `DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE`), filtering out software adapters and ranking discrete NVIDIA/AMD GPUs by dedicated VRAM; supplemented by OpenGL `GL_GPU_MEM_TOTAL_NVX` queries |
-| **Input** | Qt keyboard + locked-cursor free-look mouse; dynamically loaded Win32 `XInput` (with rumble) + `WinMM` HID fallback (`GamepadInput.h`) |
-| **Audio Backend** | `Qt6::Multimedia` (`QAudioSink` + pull-mode `QIODevice` streaming 48 kHz stereo 32-bit Float / 16-bit Int PCM with a 60 ms buffer) |
+| **GPU Discovery & Scoring** | Win32 **DXGI 1.6** (`IDXGIFactory6::EnumAdapterByGpuPreference` high-performance discrete GPU selection + VRAM ranking) and OpenGL capability queries |
+| **Input** | Layout-independent physical scan-code keyboard; native macOS relative mouse capture (`CGAssociateMouseAndMouseCursorPosition` + local `NSEvent` monitor, requiring **no** Accessibility / Input Monitoring permissions); Win32 `XInput` (with rumble) + `WinMM` HID fallback |
+| **Audio Backend** | `Qt6::Multimedia` (`QAudioSink` + pull-mode `QIODevice`, `QMediaDevices` hot-swap, native CoreAudio/Darwin backend on macOS without FFmpeg) |
+| **Packaging & CI/CD** | CMake + CPack + GitHub Actions: Windows (NSIS multi-user installer + Portable ZIP), Ubuntu (DEB + `tar.xz`), macOS ARM64 (DragNDrop DMG + Portable ZIP with automated Mach-O, RPATH, TCC, codesign & runtime verification) |
 
 ### Project Structure
 
 ```text
-src/
-├── main.cpp              # Entry point, DXGI GPU selection & OpenGL 3.3 Core surface setup
-├── GpuCapabilities.h     # DXGI 1.6 hardware GPU adapter enumeration & VRAM scoring
-├── Noise.h               # Value noise, fBm, ridged multifractals, Voronoi, caldera bathymetry
-├── WorldGenerator.h/.cpp # Chunked LOD terrain, 8+ flora types, 5 shipwreck archetypes, fauna, collisions
-├── Shaders.h             # All GLSL 330 vertex & fragment shaders (shadows, env, fauna, water, PostFX)
-├── DeepDiveWidget.h/.cpp # OpenGL renderer, simulation loop, AI steering, HUD, input handling
-├── GamepadInput.h        # Zero-dependency XInput + WinMM gamepad & rumble driver
-└── UnderwaterAudio.h/.cpp# Real-time lock-free procedural underwater DSP synthesizer
+├── CMakeLists.txt                     # Build, git semver (MAJOR.MINOR.PATCH.N), Qt deploy & macOS signing
+├── .cmake/                            # CPack config, NSIS multi-user hooks, desktop/version templates
+├── .github/workflows/build-release.yml# Automated Windows / Ubuntu / macOS builds, bundle checks & releases
+├── tools/
+│   └── IconGenerator.cpp              # Build-time generator for SVG, ICO, ICNS, PNGs & NSIS banners
+└── src/
+    ├── main.cpp                       # Entry point, GPU offload hints & OpenGL Core surface setup
+    ├── AppIcon.h                      # Procedural vector submarine/porthole icon renderer
+    ├── GpuCapabilities.h              # DXGI 1.6 hardware GPU adapter enumeration & VRAM scoring
+    ├── Noise.h                        # Value noise, fBm, ridged multifractals, Voronoi, synchronized waves
+    ├── WorldGenerator.h               # Shared world, chunk, fauna, collider & mesh structures
+    ├── WorldGeneratorEnvironment.cpp  # Caldera heightfield, chunked LOD terrain, collision grid, orchestration
+    ├── WorldGeneratorStructures.cpp   # 5 shipwreck archetypes, treasure chests & volumetric god-ray cones
+    ├── WorldGeneratorFlora.cpp        # Kelp, seagrass, corals, sponges, anemones, sea pens & cliff grass
+    ├── WorldGeneratorFauna.cpp        # Procedural meshes for fish, mantas, whale, anglerfish & seagulls
+    ├── WorldGeneratorFaunaWorld.cpp   # Bathyscaphe & coastal crab meshes + fauna/crab agent spawning
+    ├── DiverModel.h                   # 54-bone diver skeleton definitions, material IDs & vertex layout
+    ├── HumanMeshGenerator.h/.cpp      # Anatomically dimorphic Male/Female parametric human lofting
+    ├── DiverMeshGenerator.cpp         # Wetsuits, 5-finger hands, masks, tanks, BCD, flexible hose & fins
+    ├── DiverAnimator.h/.cpp           # Procedural swim strokes, finger waves, breathing & head look-at
+    ├── ShadersGeometry.h              # Environment, prop, chest & GL 4.0 tessellation shaders (creaseGuard)
+    ├── ShadersFauna.h                 # Instanced fauna, bathyscaphe, seagull & crab shaders (+ tessellation)
+    ├── ShadersDiver.h                 # 64-bone GPU skinning shaders (shadow & main pass with caustics/lights)
+    ├── ShadersAtmosphere.h            # Skybox/clouds, two-sided ocean water, ray-marched god rays, PostFX
+    ├── DeepDiveEngine.h/.cpp          # Pure simulation: swimming, breaching, bullet-time, camera & collisions
+    ├── DeepDiveEngineFauna.cpp        # Whale clearance navigation, fish/manta/angler/seagull/crab AI
+    ├── DeepDiveRender.h/.cpp          # OpenGL 3.3 / 4.0 rendering pipeline, shadows, frustum culling, PostFX
+    ├── DeepDiveRenderResources.cpp    # Procedural rock normal/height atlas, shader compilation & GPU buffers
+    ├── DeepDiveWidget.h/.cpp          # Qt host widget, stepped async loading, HUD, input & mode state machine
+    ├── PauseMenuOverlay.h/.cpp        # Pause menu & interactive Keyboard/Mouse + Gamepad controls diagram
+    ├── MacMouseCapture.h/.mm          # Native macOS relative mouse capture (AppKit + CoreGraphics, no TCC)
+    ├── GamepadInput.h                 # Zero-dependency XInput + WinMM gamepad & haptic rumble driver
+    └── UnderwaterAudio.h/.cpp         # Dual-medium lock-free DSP synthesizer with hot-swap device support
 ```
 
 ---
 
-## Procedural Audio Synthesis
+## Building & Packaging
 
-All audio is generated in real time by `UnderwaterAudioEngine` / `UnderwaterSynthDevice` (`src/UnderwaterAudio.h`, `src/UnderwaterAudio.cpp`) as a continuous 48 kHz stereo [PCM](https://en.wikipedia.org/wiki/Pulse-code_modulation) stream ([Procedural audio](https://en.wikipedia.org/wiki/Procedural_audio)).
+Requires **CMake 3.20+**, a **C++20** compiler, and **Qt 6** (`Widgets`, `OpenGL`, `OpenGLWidgets`, `Multimedia`). On Windows, `dxgi` is linked for hardware GPU enumeration (`XInput` and `WinMM` are loaded dynamically at runtime). On macOS, `AppKit` and `CoreGraphics` are linked automatically for native relative mouse capture.
 
-### Lock-Free Architecture & Core DSP Building Blocks
-* **Lock-Free Parameter Bridge:** The render thread publishes normalized dive depth, swim speed, active biome, volume, mute state, and manual whale-call triggers via `std::atomic` variables (`memory_order_relaxed`). Inside the audio callback (`readData`), continuous parameters pass through per-sample one-pole exponential smoothers to eliminate zipper noise and clicks.
-* **Fast White Noise Generator:** A lightweight 32-bit [Xorshift](https://en.wikipedia.org/wiki/Xorshift) PRNG (`^= << 13`, `^= >> 17`, `^= << 5`) generates uncorrelated stereo white noise on the fly without mutexes or heap allocations.
-* **State-Variable Filters (SVF):** Dynamic filtering uses a discrete Chamberlin [State variable filter](https://en.wikipedia.org/wiki/State_variable_filter) (`BiquadSVF`) that outputs simultaneous low-pass (`outLow`) and band-pass (`outBand`) signals in 4 floating-point operations per sample.
-
-### Synthesis Layers
-1. **Hydrostatic Ocean Rumble (Brownian Noise + Depth-Modulated SVF):**
-   Stereo white noise is fed into a leaky first-order integrator ($y_n = (y_{n-1} + 0.025\,x_n)\cdot 0.975$) to produce [Brownian noise](https://en.wikipedia.org/wiki/Brownian_noise) ($1/f^2$ spectrum), then shaped by stereo SVFs ($Q = 0.65$). Dive depth closes the cutoff from ~`160 Hz` near the surface down to a sub-bass `65 Hz` rumble in the depths, while asynchronous stereo [LFOs](https://en.wikipedia.org/wiki/Low-frequency_oscillation) (`0.55 rad/s` L, `0.43 rad/s` R) create slow rolling ocean surges.
-2. **Hydrodynamic Swim Whoosh (Velocity-Mapped Band-Pass Noise):**
-   Stereo white noise is filtered through a second pair of SVFs ($Q = 0.45$) whose cutoff sweeps dynamically from `160 Hz` to `480 Hz` with diver velocity, blending 70% band-pass and 30% low-pass to simulate turbulent water rushing past the diving mask.
-3. **Polyphonic Air Bubbles (8-Voice Exponential Chirp Synthesis):**
-   An 8-voice polyphonic pool spawns stochastic bubble events at a rate scaling with swimming speed (`1.6` to `7.1` bubbles/sec). Inspired by underwater [Minnaert resonance](https://en.wikipedia.org/wiki/Minnaert_resonance), each voice renders a 2-harmonic sine burst (`1×` + `0.25×` second harmonic) over `35–90 ms` with an exponential decay envelope and a rising frequency [Chirp](https://en.wikipedia.org/wiki/Chirp) ($f(t) = f_0(1 + (1 - e(t))\cdot r \cdot 0.08)$) simulating bubble compression and collapse, randomly panned across the stereo field.
-4. **Humpback Whale Vocalizations (FM + Additive Synthesis):**
-   Triggered autonomously on a randomized interval (`11–22 s`) or on demand (`K` / `LB`). Each `3.2–5.6 s` call uses a $\sin^2(\pi u)$ envelope, one of three procedural pitch contours (power-law descending glide, sinusoidal arch, or undulating downward phrase), and `4.8 Hz` vibrato. The resonant vocal timbre blends [Frequency modulation synthesis](https://en.wikipedia.org/wiki/Frequency_modulation_synthesis) (carrier modulated by a detuned 2nd harmonic at `2.003×` with a time-varying modulation index) and [Additive synthesis](https://en.wikipedia.org/wiki/Additive_synthesis) (`1×`, `2.003×`, and `3.01×` partials), heavily routed into the canyon echo.
-5. **Biome-Reactive Harmonic Pad (4-Voice Additive Drone):**
-   Four stereo-spread sine oscillators with staggered slow LFO amplitude modulation (`0.17–0.38 rad/s`) sustain subtle underwater chords tailored to each biome:
-   * *Reef (`A2 Asus2`):* `110.00, 164.81, 220.00, 246.94 Hz`
-   * *Purple Grotto (`G2 / Dsus4`):* `98.00, 146.83, 220.00, 293.66 Hz`
-   * *Abyssal Trench (`D2` dark fifth):* `73.42, 110.00, 146.83, 164.81 Hz`
-6. **Canyon Reverb & Soft Saturation (Ping-Pong Delay + Damping + `tanh` Limiter):**
-   Bubbles, whale songs, and harmonic pads feed an asymmetric stereo cross-coupled ping-pong [Delay](https://en.wikipedia.org/wiki/Delay_(audio_effect)) (`390 ms` left, `530 ms` right, `0.56` cross-feedback) to create spacious, non-periodic canyon reflections. A one-pole [Low-pass filter](https://en.wikipedia.org/wiki/Low-pass_filter) ($\alpha = 0.12$) inside each feedback loop models high-frequency acoustic absorption in water. Finally, the master stereo bus passes through a memoryless hyperbolic tangent [Waveshaper](https://en.wikipedia.org/wiki/Waveshaper) ($\tanh(x)$) acting as a smooth soft-clipping limiter.
-
----
-
-## Building & Running
-
-Requires **CMake 3.20+**, a **C++20** compiler, and **Qt 6** (`Widgets`, `OpenGL`, `OpenGLWidgets`, `Multimedia`). On Windows, `dxgi` is linked for hardware GPU enumeration (`XInput` and `WinMM` are loaded dynamically at runtime).
+### Quick Build
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+cmake --build build --parallel
 ./build/DeepDive
 ```
+
+### Packaging via CPack
+
+* **Windows (Visual Studio 2022 + NSIS + Portable ZIP):**
+  ```powershell
+  cmake -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_PREFIX_PATH="C:/Qt/6.8.3/msvc2022_64"
+  cmake --build build --config Release --parallel
+  cpack --config build/CPackConfig.cmake -C Release -G "NSIS;ZIP" -B dist
+  ```
+* **Ubuntu / Linux (DEB + `tar.xz`):**
+  ```bash
+  cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build build --parallel
+  cpack --config build/CPackConfig.cmake -G "DEB;TXZ" -B dist
+  ```
+* **macOS (DragNDrop DMG + Portable ZIP):**
+  ```bash
+  cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0
+  cmake --build build --parallel $(sysctl -n hw.ncpu)
+  cpack --config build/CPackConfig.cmake -G "DragNDrop;ZIP" -B dist
+  ```
+  

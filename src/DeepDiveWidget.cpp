@@ -398,7 +398,13 @@ void DeepDiveWidget::toggleFullscreen() {
         QTimer::singleShot(0, this, [this]() {
             if (m_mouseCaptured && isActiveWindow()) {
                 m_skipNextMouseDelta = true;
-                QCursor::setPos(mapToGlobal(QPoint(width() / 2, height() / 2)));
+                const QPoint globalCenter = mapToGlobal(QPoint(width() / 2, height() / 2));
+#ifdef Q_OS_MACOS
+                m_macMouseCapture.recenter(static_cast<double>(globalCenter.x()),
+                                           static_cast<double>(globalCenter.y()));
+#else
+                QCursor::setPos(globalCenter);
+#endif
             }
         });
     }
@@ -410,10 +416,29 @@ void DeepDiveWidget::setMouseCapture(bool enable) {
         m_mouseCaptured = true;
         m_skipNextMouseDelta = true;
         setCursor(Qt::BlankCursor);
-        QCursor::setPos(mapToGlobal(QPoint(width() / 2, height() / 2)));
+        const QPoint globalCenter = mapToGlobal(QPoint(width() / 2, height() / 2));
+#ifdef Q_OS_MACOS
+        m_macMouseCapture.setCaptured(
+            true,
+            static_cast<double>(globalCenter.x()),
+            static_cast<double>(globalCenter.y()),
+            [this](float dx, float dy) {
+                if (!m_worldReady || m_isLoading || m_appMode == AppMode::PausedMenu) {
+                    return;
+                }
+                m_pendingMouseYawDelta += dx * 0.0028f;
+                m_pendingMousePitchDelta -= dy * 0.0028f;
+            }
+            );
+#else
+        QCursor::setPos(globalCenter);
+#endif
     } else {
         m_mouseCaptured = false;
         m_skipNextMouseDelta = false;
+#ifdef Q_OS_MACOS
+        m_macMouseCapture.setCaptured(false, 0.0, 0.0);
+#endif
         unsetCursor();
     }
 }
@@ -1262,6 +1287,11 @@ void DeepDiveWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+#ifdef Q_OS_MACOS
+    // Относительные дельты обрабатываются напрямую в MacMouseCapture через NSEvent
+    Q_UNUSED(event);
+    return;
+#else
     const QPoint center(width() / 2, height() / 2);
     const QPoint delta = event->pos() - center;
 
@@ -1279,6 +1309,7 @@ void DeepDiveWidget::mouseMoveEvent(QMouseEvent* event) {
     m_pendingMousePitchDelta -= delta.y() * 0.0028f;
 
     QCursor::setPos(mapToGlobal(center));
+#endif
 }
 
 void DeepDiveWidget::mouseReleaseEvent(QMouseEvent* event) {

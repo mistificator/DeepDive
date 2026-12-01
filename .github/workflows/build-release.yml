@@ -169,7 +169,7 @@ jobs:
           test "$DMG_OK" -eq 1
           cpack --config build/CPackConfig.cmake -G "ZIP" -B dist
 
-      - name: Verify macOS bundle (Mach-O, RPATH, QtMultimedia, codesign, runtime smoke test)
+      - name: Verify macOS bundle (Mach-O, RPATH, no TCC/Accessibility APIs, QtMultimedia, codesign, smoke test)
         run: |
           set -euo pipefail
 
@@ -177,7 +177,9 @@ jobs:
             if mount | grep -q "/tmp/verify-dmg"; then
               hdiutil detach /tmp/verify-dmg -force || true
             fi
-            rm -rf /tmp/verify-app /tmp/verify-dmg /tmp/mm_probe.cpp /tmp/mm_probe.o /tmp/mm_probe.log /tmp/app_smoke.log
+            rm -rf /tmp/verify-app /tmp/verify-dmg \
+                   /tmp/verify_undef_syms.txt /tmp/verify_objc_info.txt \
+                   /tmp/mm_probe.cpp /tmp/mm_probe.o /tmp/mm_probe.log /tmp/app_smoke.log
           }
           trap cleanup EXIT
           cleanup
@@ -341,11 +343,49 @@ jobs:
           print("OK: All Mach-O dependencies resolved cleanly inside DeepDive.app.")
           PYEOF
 
-          # 4. Проверка подписи оригинального (нетронутого) бандла
+          # 4. Проверка отсутствия API, вызывающих запрос прав macOS (Accessibility / Input Monitoring / TCC)
+          echo "=== Checking macOS mouse capture & privacy/TCC symbols ==="
+          EXE="$APP/Contents/MacOS/DeepDive"
+          nm -u "$EXE" > /tmp/verify_undef_syms.txt
+          {
+            nm "$EXE" 2>/dev/null || true
+            otool -v -s __TEXT __objc_methname "$EXE" 2>/dev/null || true
+          } > /tmp/verify_objc_info.txt
+
+          FORBIDDEN_REGEX='(QCursor6setPos|CGEventPost|CGEventTapCreate|AXIsProcessTrusted|AXUIElementCreate|CGRequestPostEventAccess|CGRequestListenEventAccess|IOHIDManagerCreate|IOHIDManagerOpen|CGWindowListCreateImage)'
+          if grep -E "$FORBIDDEN_REGEX" /tmp/verify_undef_syms.txt; then
+            echo "ERROR: Found macOS API symbol that triggers Accessibility / Input Monitoring / TCC permission prompt!"
+            exit 1
+          fi
+
+          if grep -q "addGlobalMonitorForEventsMatchingMask" /tmp/verify_objc_info.txt; then
+            echo "ERROR: Found global NSEvent monitor (triggers Input Monitoring prompt)!"
+            exit 1
+          fi
+
+          for req_sym in CGAssociateMouseAndMouseCursorPosition CGWarpMouseCursorPosition; do
+            if ! grep -q "$req_sym" /tmp/verify_undef_syms.txt; then
+              echo "ERROR: Missing expected native mouse capture symbol: $req_sym"
+              exit 1
+            fi
+          done
+
+          if ! grep -q "addLocalMonitorForEventsMatchingMask:handler:" /tmp/verify_objc_info.txt; then
+            echo "ERROR: Missing expected local NSEvent monitor selector in DeepDive binary"
+            exit 1
+          fi
+
+          if plutil -p "$APP/Contents/Info.plist" | grep -E "NS(AppleEvents|Microphone|Camera|BluetoothAlways)UsageDescription"; then
+            echo "ERROR: Unexpected privacy UsageDescription key found in Info.plist"
+            exit 1
+          fi
+          echo "OK: No TCC/Accessibility-triggering APIs found; native local mouse capture verified."
+
+          # 5. Проверка подписи оригинального (нетронутого) бандла
           echo "=== Code signature verification ==="
           codesign --verify --deep --strict --verbose=2 "$APP"
 
-          # 5. Runtime-тест загрузки QtMultimedia (darwin/CoreAudio) внутри бандла без Qt SDK в окружении
+          # 6. Runtime-тест загрузки QtMultimedia (darwin/CoreAudio) внутри бандла без Qt SDK в окружении
           echo "=== Runtime QtMultimedia backend probe ==="
           QT_LIBS=$(qmake -query QT_INSTALL_LIBS)
           cat <<'CPPEOF' > /tmp/mm_probe.cpp
@@ -426,7 +466,7 @@ jobs:
             exit 1
           fi
 
-          # 6. Smoke-запуск самого DeepDive.app в чистом окружении (проверка старта dyld + QtOpenGLWidgets + Cocoa)
+          # 7. Smoke-запуск самого DeepDive.app в чистом окружении (проверка старта dyld + QtOpenGLWidgets + Cocoa)
           echo "=== Live launch smoke test of DeepDive.app ==="
           rm -f "$APP/Contents/MacOS/_mm_probe"
           env -i HOME="$HOME" USER="$USER" PATH="/usr/bin:/bin:/usr/sbin:/sbin" \

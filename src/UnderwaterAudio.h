@@ -1,16 +1,28 @@
 #pragma once
-#include <QIODevice>
-#include <QAudioSink>
+#include <QAudioDevice>
 #include <QAudioFormat>
-#include <atomic>
-#include <vector>
+#include <QAudioSink>
+#include <QByteArray>
+#include <QIODevice>
+#include <QMediaDevices>
+#include <QObject>
+#include <QString>
+#include <QTimer>
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <vector>
 
 class UnderwaterSynthDevice : public QIODevice {
     Q_OBJECT
 public:
     explicit UnderwaterSynthDevice(const QAudioFormat& format, QObject* parent = nullptr);
+
+    // Вызывается из GUI-потока только при остановленном QAudioSink
+    void reconfigure(const QAudioFormat& format, bool smoothDeviceFadeIn = false);
+    QAudioFormat format() const { return m_format; }
+
+    bool isSequential() const override { return true; }
 
     void setParameters(float depthFactor, float swimSpeed, int biomeIndex,
                        bool aboveWater = false, float timeScale = 1.0f);
@@ -30,6 +42,10 @@ private:
     struct BiquadSVF {
         float low = 0.0f;
         float band = 0.0f;
+        void reset() {
+            low = 0.0f;
+            band = 0.0f;
+        }
         void process(float input, float cutoffNorm, float q,
                      float& outLow, float& outBand, float* outHigh = nullptr);
     };
@@ -86,6 +102,33 @@ private:
         BiquadSVF filterR;
     };
 
+    struct StepCoeffs {
+        float dt = 1.0f / 48000.0f;
+        float invSampleRate = 1.0f / 48000.0f;
+        float depthAlpha = 0.0f;
+        float speedAlpha = 0.0f;
+        float volAlpha = 0.0f;
+        float airAlpha = 0.0f;
+        float timeScaleAlpha = 0.0f;
+        float scubaAlpha = 0.0f;
+        float brownAlpha = 0.0f;
+        float brownNoiseGain = 1.0f;
+        float delayLpAlpha = 0.0f;
+    };
+
+    void resetFiltersAndDelayLines();
+    void renderUnderwaterSample(const StepCoeffs& c, float whiteL, float whiteR,
+                                float uwMix, const float* chord,
+                                float targetDiverActive, bool diverExhalingNow, float diverBreathPh,
+                                float& outL, float& outR);
+    void renderAirSample(const StepCoeffs& c, float whiteL, float whiteR,
+                         float airMix, float& outL, float& outR);
+    void renderSplashesSample(const StepCoeffs& c, float whiteL, float whiteR,
+                              float& outL, float& outR);
+
+    static void fillSilence(char* dst, int frames, int frameBytes, QAudioFormat::SampleFormat fmt);
+    static void writeFrame(char* dst, float left, float right, int channels, QAudioFormat::SampleFormat fmt);
+
     void spawnBubble(float swimSpeed);
     void startWhaleCall();
     void startSeagullCall();
@@ -112,7 +155,7 @@ private:
     std::atomic<float> m_splashReqIntensity{0.8f};
     std::atomic<int>   m_splashReqType{0}; // 0=none, 1=breach exit, 2=splashdown enter
 
-    // Сглаженные DSP-состояния и огибающие плавного запуска/паузы/mute
+    // Сглаженные DSP-состояния и огибающие плавного запуска/паузы/mute/смены устройства
     float m_smoothDepth       = 0.5f;
     float m_smoothSpeed       = 0.0f;
     float m_smoothVol         = 0.75f;
@@ -123,6 +166,7 @@ private:
     float m_smoothExhaleEnv   = 0.0f;
     float m_pauseRamp         = 0.0f; // Всегда стартуем из тишины для плавного fade-in
     float m_muteRamp          = 1.0f; // 1.0 = звук включён, 0.0 = mute
+    float m_switchFadeRamp    = 1.0f; // Короткий fade-in при горячей смене устройства
     bool  m_hasFadedInOnce    = false;
     bool  m_prevDiverExhale   = false;
     bool  m_wasAboveWater     = false;
@@ -189,10 +233,35 @@ public:
     bool isPaused() const { return m_paused; }
     bool isMuted() const { return m_muted; }
     float volume() const { return m_volume; }
+    bool hasActiveOutput() const { return m_audioSink != nullptr; }
+    QString activeDeviceName() const;
+
+signals:
+    void audioOutputChanged(const QString& deviceName);
 
 private:
+    static QAudioFormat chooseBestFormat(const QAudioDevice& device);
+    static bool isSupportedSampleFormat(QAudioFormat::SampleFormat fmt);
+
+    void scheduleDeviceSync(int delayMs);
+    void syncAudioOutput(bool forceRebuild = false);
+    bool openSinkForDevice(const QAudioDevice& device);
+    void teardownSink();
+    bool isSinkHealthy() const;
+    void onSinkStateChanged(QAudio::State state);
+
+    QMediaDevices m_mediaDevices;
+    QTimer m_deviceSyncTimer;
+    QTimer m_retryTimer;
+
     QAudioSink* m_audioSink = nullptr;
     UnderwaterSynthDevice* m_synthDevice = nullptr;
+
+    QAudioDevice m_activeDevice;
+    QByteArray m_activeDeviceId;
+    QAudioFormat m_activeFormat;
+    int m_retryCount = 0;
+
     bool m_paused = false;
     bool m_muted = false;
     float m_volume = 0.75f;

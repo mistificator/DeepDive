@@ -153,11 +153,22 @@ if(WIN32)
     )
     list(APPEND DEEPDIVE_PLATFORM_SOURCES "${DEEPDIVE_GENERATED_DIR}/version.rc")
 elseif(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 20)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+
     set_source_files_properties("${DEEPDIVE_ICON_DIR}/deepdive.icns" PROPERTIES
         GENERATED TRUE
         MACOSX_PACKAGE_LOCATION "Resources"
     )
-    list(APPEND DEEPDIVE_PLATFORM_SOURCES "${DEEPDIVE_ICON_DIR}/deepdive.icns")
+    set_source_files_properties(src/MacMouseCapture.mm PROPERTIES
+        COMPILE_OPTIONS "-fobjc-arc"
+    )
+    list(APPEND DEEPDIVE_PLATFORM_SOURCES
+        "${DEEPDIVE_ICON_DIR}/deepdive.icns"
+        src/MacMouseCapture.h
+        src/MacMouseCapture.mm
+    )
 elseif(UNIX)
     configure_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/.cmake/deepdive.desktop.in"
@@ -227,6 +238,10 @@ if(WIN32)
     target_link_libraries(DeepDive PRIVATE dxgi)
 elseif(APPLE)
     target_compile_definitions(DeepDive PRIVATE GL_SILENCE_DEPRECATION)
+    target_link_libraries(DeepDive PRIVATE
+        "-framework AppKit"
+        "-framework CoreGraphics"
+    )
     set_target_properties(DeepDive PROPERTIES
         MACOSX_BUNDLE_BUNDLE_NAME "Deep Dive"
         MACOSX_BUNDLE_GUI_IDENTIFIER "com.deepdive.techdemo"

@@ -13,6 +13,10 @@
 #include "GpuCapabilities.h"
 #include "UnderwaterAudio.h"
 
+#ifdef Q_OS_MACOS
+#include "MacMouseCapture.h"
+#endif
+
 class DeepDiveEngine;
 class DeepDiveRender;
 class PauseMenuOverlay;
@@ -122,6 +126,9 @@ private:
     float m_pendingMouseYawDelta = 0.0f;
     float m_pendingMousePitchDelta = 0.0f;
     QSet<int> m_pressedKeys;
+#ifdef Q_OS_MACOS
+    MacMouseCapture m_macMouseCapture;
+#endif
 
     // Main loop timing and FPS counter
     QTimer m_timer;
