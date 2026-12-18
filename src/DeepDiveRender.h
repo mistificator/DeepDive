@@ -40,6 +40,8 @@ struct FrameRenderStats {
 
 class DeepDiveRender : protected QOpenGLFunctions_3_3_Core {
 public:
+    static constexpr int MAX_VIEWS = 2;
+
     DeepDiveRender() = default;
     ~DeepDiveRender() = default;
 
@@ -62,7 +64,8 @@ public:
     // Frame execution
     void resize(int physW, int physH);
     void clearScreen(float r, float g, float b);
-    void render(const DeepDiveEngine& engine, int physW, int physH, GLuint targetFramebuffer);
+    void render(const DeepDiveEngine& engine, int physW, int physH,
+                GLuint targetFramebuffer, bool forceSingleView = false);
 
     // Runtime render toggles
     void togglePostProcess();
@@ -115,6 +118,16 @@ private:
         bool detailVisible = true;
     };
 
+    struct RenderViewState {
+        std::vector<ChunkLodState> chunkLodStates;
+        std::vector<uint8_t> fishLodState;
+        std::vector<uint8_t> mantaLodState;
+        std::vector<uint8_t> anglerLodState;
+        std::vector<uint8_t> seagullLodState;
+        std::vector<uint8_t> crabLodState;
+        uint8_t whaleLodState = 0;
+    };
+
     bool linkTessProgram(QOpenGLShaderProgram& prog,
                          const char* vertSrc,
                          const char* tcsSrc,
@@ -124,6 +137,7 @@ private:
     void queryOpenGLCapabilities(const std::vector<AdapterCapability>& adapters);
     void createShadowMapBuffer();
     void createWaterSurfaceMesh();
+    void createAuraSphereMesh();
     void createCloudNoiseTextures();
     void resizePostProcessBuffers(int physW, int physH);
     void destroyPostProcessBuffers();
@@ -147,10 +161,29 @@ private:
 
     void gatherAndUploadInstProps(const WorldData& world,
                                   const std::vector<std::pair<int, float>>& chunks,
+                                  int viewIdx,
                                   bool forShadow);
     void drawInstPropOne(const PropLodBuffers& buf, size_t count, GLenum primitiveMode, bool countTris);
     void drawInstPropBatches(bool forShadow, bool countTris, bool skipTessProps = false);
-    void cullAndUploadFauna(const DeepDiveEngine& engine, const FrustumPlanes& frustum);
+    void cullAndUploadFauna(const DeepDiveEngine& engine,
+                            const FrustumPlanes& frustum,
+                            int viewerIdx,
+                            bool accumulateStats);
+
+    void renderPartnerAura(const DeepDiveEngine& engine,
+                           int viewerIdx,
+                           const QMatrix4x4& viewProj,
+                           const FrustumPlanes& camFrustum,
+                           int viewW, int viewH,
+                           float zFar);
+
+    void renderView(const DeepDiveEngine& engine,
+                    int viewerIdx,
+                    int viewW, int viewH,
+                    int dstX, int dstY, int dstW, int dstH,
+                    GLuint targetFramebuffer,
+                    bool isSplitScreen,
+                    float realAdaptDt);
 
     // Optional OpenGL 4.0+ tessellation interface (owned by QOpenGLContext)
     QOpenGLFunctions_4_0_Core* m_gl4 = nullptr;
@@ -173,14 +206,8 @@ private:
     bool m_wireframeMode = false;
     FrameRenderStats m_stats;
 
-    // Hysteresis LOD state
-    std::vector<ChunkLodState> m_chunkLodStates;
-    std::vector<uint8_t> m_fishLodState;
-    std::vector<uint8_t> m_mantaLodState;
-    std::vector<uint8_t> m_anglerLodState;
-    std::vector<uint8_t> m_seagullLodState;
-    std::vector<uint8_t> m_crabLodState;
-    uint8_t m_whaleLodState = 0;
+    // Independent per-player hysteresis LOD state
+    std::array<RenderViewState, MAX_VIEWS> m_viewStates;
 
     // OpenGL 3.3 Core shader programs
     QOpenGLShaderProgram m_shadowEnvShader;
@@ -191,6 +218,9 @@ private:
     QOpenGLShaderProgram m_instPropShader;
     QOpenGLShaderProgram m_faunaShader;
     QOpenGLShaderProgram m_diverShader;
+    QOpenGLShaderProgram m_diverAuraShader;
+    QOpenGLShaderProgram m_faunaAuraShader;
+    QOpenGLShaderProgram m_auraWispShader;
     QOpenGLShaderProgram m_waterShader;
     QOpenGLShaderProgram m_skyShader;
     QOpenGLShaderProgram m_rayShader;
@@ -243,6 +273,9 @@ private:
     GLuint m_waterVAO = 0, m_waterVBO = 0, m_waterEBO = 0;
     GLsizei m_waterIndexCount = 0;
 
+    GLuint m_auraSphereVAO = 0, m_auraSphereVBO = 0, m_auraSphereEBO = 0;
+    GLsizei m_auraSphereIndexCount = 0;
+
     GLuint m_skyVAO = 0, m_skyVBO = 0;
     GLuint m_rayVAO = 0, m_rayVBO = 0, m_rayEBO = 0, m_rayInstVBO = 0;
     GLsizei m_rayIndexCount = 0;
@@ -257,7 +290,7 @@ private:
     GLuint m_shadowFBO = 0;
     GLuint m_shadowDepthTex = 0;
 
-    // MSAA HDR & Underwater Bloom FBOs
+    // MSAA HDR & Underwater Bloom FBOs (sized per active viewport: full or half height)
     int m_fbWidth = 0;
     int m_fbHeight = 0;
     GLuint m_msaaFBO = 0;
@@ -278,10 +311,10 @@ private:
     int m_hdrBloomW[HDR_BLOOM_MIPS] = {0, 0, 0, 0, 0};
     int m_hdrBloomH[HDR_BLOOM_MIPS] = {0, 0, 0, 0, 0};
 
-    // 1x1 GPU ping-pong auto-exposure buffer (eye adaptation)
-    GLuint m_exposureFBO[2] = {0, 0};
-    GLuint m_exposureTex[2] = {0, 0};
-    int m_exposureIdx = 0;
-    bool m_exposureInitialized = false;
+    // Per-view 1x1 GPU ping-pong auto-exposure buffers (independent eye adaptation)
+    GLuint m_exposureFBO[MAX_VIEWS][2] = {{0, 0}, {0, 0}};
+    GLuint m_exposureTex[MAX_VIEWS][2] = {{0, 0}, {0, 0}};
+    int m_exposureIdx[MAX_VIEWS] = {0, 0};
+    bool m_exposureInitialized[MAX_VIEWS] = {false, false};
     int64_t m_lastAdaptTimeNs = 0;
 };

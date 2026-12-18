@@ -60,9 +60,6 @@ int mapSet1ScanCodeToQtKey(quint32 sc) {
 int resolvePhysicalKey(const QKeyEvent* event) {
     const int k = event->key();
 
-    // Pass through non-character special keys (Escape, Enter, Shift, Ctrl, Alt,
-    // arrows, F-keys, media/volume keys) as-is, while allowing dead keys and
-    // Qt::Key_unknown to be resolved by hardware scan code.
     const bool isDeadKey = (k >= 0x01001250 && k <= 0x0100126F);
     if (k == Qt::Key_Space ||
         (k >= Qt::Key_Escape && k != Qt::Key_unknown && !isDeadKey)) {
@@ -70,25 +67,22 @@ int resolvePhysicalKey(const QKeyEvent* event) {
     }
 
 #if defined(Q_OS_WIN)
-    // Hardware PS/2 Set 1 scan code is independent of the active keyboard layout
     if (const int mapped = mapSet1ScanCodeToQtKey(event->nativeScanCode())) {
         return mapped;
     }
-    // Fallback for virtual/RDP keyboards that omit hardware scan codes
     const quint32 vk = event->nativeVirtualKey();
     if (vk >= 'A' && vk <= 'Z') {
-        return static_cast<int>(vk); // Matches Qt::Key_A .. Qt::Key_Z
+        return static_cast<int>(vk);
     }
     switch (vk) {
-    case 0xC0: return Qt::Key_QuoteLeft; // VK_OEM_3 (` / ~ / ё)
-    case 0xBB: return Qt::Key_Equal;     // VK_OEM_PLUS (= / +)
-    case 0xBD: return Qt::Key_Minus;     // VK_OEM_MINUS (- / _)
-    case 0x6B: return Qt::Key_Plus;      // VK_ADD (Numpad +)
-    case 0x6D: return Qt::Key_Minus;     // VK_SUBTRACT (Numpad -)
+    case 0xC0: return Qt::Key_QuoteLeft;
+    case 0xBB: return Qt::Key_Equal;
+    case 0xBD: return Qt::Key_Minus;
+    case 0x6B: return Qt::Key_Plus;
+    case 0x6D: return Qt::Key_Minus;
     default:   break;
     }
 #elif defined(Q_OS_LINUX)
-    // X11 and Wayland (xkbcommon) report evdev + 8; evdev matches Set 1
     const quint32 sc = event->nativeScanCode();
     if (sc >= 8u) {
         if (const int mapped = mapSet1ScanCodeToQtKey(sc - 8u)) {
@@ -96,26 +90,25 @@ int resolvePhysicalKey(const QKeyEvent* event) {
         }
     }
 #elif defined(Q_OS_MACOS)
-    // Physical ANSI keycodes (Carbon/HIToolbox), layout-independent
     switch (event->nativeVirtualKey()) {
-    case 0x32: return Qt::Key_QuoteLeft; // kVK_ANSI_Grave
-    case 0x1B: return Qt::Key_Minus;     // kVK_ANSI_Minus
-    case 0x18: return Qt::Key_Equal;     // kVK_ANSI_Equal
-    case 0x0D: return Qt::Key_W;         // kVK_ANSI_W
-    case 0x0F: return Qt::Key_R;         // kVK_ANSI_R
-    case 0x11: return Qt::Key_T;         // kVK_ANSI_T
-    case 0x10: return Qt::Key_Y;         // kVK_ANSI_Y
-    case 0x23: return Qt::Key_P;         // kVK_ANSI_P
-    case 0x00: return Qt::Key_A;         // kVK_ANSI_A
-    case 0x01: return Qt::Key_S;         // kVK_ANSI_S
-    case 0x02: return Qt::Key_D;         // kVK_ANSI_D
-    case 0x03: return Qt::Key_F;         // kVK_ANSI_F
-    case 0x04: return Qt::Key_H;         // kVK_ANSI_H
-    case 0x28: return Qt::Key_K;         // kVK_ANSI_K
-    case 0x25: return Qt::Key_L;         // kVK_ANSI_L
-    case 0x08: return Qt::Key_C;         // kVK_ANSI_C
-    case 0x0B: return Qt::Key_B;         // kVK_ANSI_B
-    case 0x2E: return Qt::Key_M;         // kVK_ANSI_M
+    case 0x32: return Qt::Key_QuoteLeft;
+    case 0x1B: return Qt::Key_Minus;
+    case 0x18: return Qt::Key_Equal;
+    case 0x0D: return Qt::Key_W;
+    case 0x0F: return Qt::Key_R;
+    case 0x11: return Qt::Key_T;
+    case 0x10: return Qt::Key_Y;
+    case 0x23: return Qt::Key_P;
+    case 0x00: return Qt::Key_A;
+    case 0x01: return Qt::Key_S;
+    case 0x02: return Qt::Key_D;
+    case 0x03: return Qt::Key_F;
+    case 0x04: return Qt::Key_H;
+    case 0x28: return Qt::Key_K;
+    case 0x25: return Qt::Key_L;
+    case 0x08: return Qt::Key_C;
+    case 0x0B: return Qt::Key_B;
+    case 0x2E: return Qt::Key_M;
     default:   break;
     }
 #endif
@@ -173,6 +166,75 @@ DeepDiveWidget::~DeepDiveWidget() {
     doneCurrent();
 }
 
+bool DeepDiveWidget::shouldCaptureMouse() const {
+    if (m_appMode == AppMode::PhotoMode) {
+        return true;
+    }
+    if (m_appMode == AppMode::Playing) {
+        return m_mpMode != MultiplayerMode::TwoGamepads;
+    }
+    return false;
+}
+
+int DeepDiveWidget::playerGamepadIndex(int playerIdx) const {
+    if (m_mpMode == MultiplayerMode::SinglePlayer) {
+        return (playerIdx == 0) ? 0 : -1;
+    }
+    if (m_mpMode == MultiplayerMode::KeyboardAndGamepad) {
+        return (playerIdx == 1) ? 0 : -1;
+    }
+    // TwoGamepads: P1 -> pad 0, P2 -> pad 1
+    return (playerIdx == 0 || playerIdx == 1) ? playerIdx : -1;
+}
+
+void DeepDiveWidget::setMultiplayerMode(MultiplayerMode mode) {
+    m_mpMode = mode;
+    const bool enableMp = (mode != MultiplayerMode::SinglePlayer);
+    if (m_engine) {
+        m_engine->setMultiplayerEnabled(enableMp);
+    }
+    if (m_pauseMenu) {
+        m_pauseMenu->setMultiplayerMode(static_cast<int>(mode));
+    }
+    m_pendingMouseYawDelta = 0.0f;
+    m_pendingMousePitchDelta = 0.0f;
+    m_lastHudUpdateNs = 0;
+
+    if (m_appMode == AppMode::Playing) {
+        if (shouldCaptureMouse() && !m_userReleasedMouse && isActiveWindow()) {
+            setMouseCapture(true);
+        } else {
+            setMouseCapture(false);
+        }
+    }
+    setHudVisible(m_hudVisible);
+}
+
+void DeepDiveWidget::reunitePlayers() {
+    if (m_engine) {
+        m_engine->reunitePlayers();
+    }
+}
+
+void DeepDiveWidget::handleGamepadWorldAction(const GamepadState& gp,
+                                              int ownerPlayerIdx,
+                                              int padIndex) {
+    if (gp.cycleCamera)     { m_engine->cycleCameraMode(ownerPlayerIdx); m_lastHudUpdateNs = 0; }
+    if (gp.toggleBiome)     { m_engine->cycleBiome();                    m_lastHudUpdateNs = 0; }
+    if (gp.togglePostFx)    { m_render->togglePostProcess();             m_lastHudUpdateNs = 0; }
+    if (gp.toggleShadows)   { m_render->toggleShadows();                 m_lastHudUpdateNs = 0; }
+    if (gp.toggleHud)       { setHudVisible(!m_hudVisible); }
+    if (gp.toggleWireframe) { m_render->toggleWireframe();               m_lastHudUpdateNs = 0; }
+    if (gp.toggleMute && m_audioEngine) { m_audioEngine->toggleMusicMute();    m_lastHudUpdateNs = 0; }
+    if (gp.volumeUp   && m_audioEngine) { m_audioEngine->adjustVolume(0.05f);  m_lastHudUpdateNs = 0; }
+    if (gp.volumeDown && m_audioEngine) { m_audioEngine->adjustVolume(-0.05f); m_lastHudUpdateNs = 0; }
+    if (gp.summonWhale) {
+        m_engine->summonWhaleNearPlayer(ownerPlayerIdx);
+        if (m_audioEngine) m_audioEngine->triggerWhaleCall();
+        m_gamepad.triggerRumbleFor(padIndex, 0.42f, 0.14f, 0.35f);
+    }
+}
+
 void DeepDiveWidget::applySystemColorSchemeBackground() {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     const Qt::ColorScheme scheme = QGuiApplication::styleHints()->colorScheme();
@@ -209,74 +271,132 @@ void DeepDiveWidget::createHudOverlay() {
         "  padding: 4px 10px;"
         "}"
         );
-    updateHudGeometry();
     m_hudLabel->hide();
+
+    m_hudP2Label = new QLabel(this);
+    m_hudP2Label->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_hudP2Label->setAttribute(Qt::WA_StyledBackground, true);
+    m_hudP2Label->setFocusPolicy(Qt::NoFocus);
+    m_hudP2Label->setTextFormat(Qt::PlainText);
+    m_hudP2Label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_hudP2Label->setStyleSheet(
+        "QLabel {"
+        "  background-color: rgba(5, 26, 22, 170);"
+        "  color: rgba(190, 255, 215, 235);"
+        "  border-left: 3px solid rgba(50, 235, 130, 210);"
+        "  font-family: 'Consolas', monospace;"
+        "  font-size: 10pt;"
+        "  font-weight: bold;"
+        "  padding: 3px 10px;"
+        "}"
+        );
+    m_hudP2Label->hide();
+
+    updateHudGeometry();
 }
 
 void DeepDiveWidget::updateHudGeometry() {
-    if (!m_hudLabel) return;
     const int hudW = std::max(600, width() - 28);
-    m_hudLabel->setGeometry(14, 14, hudW, 68);
+    if (m_hudLabel) {
+        m_hudLabel->setGeometry(14, 14, hudW, 68);
+    }
+    if (m_hudP2Label) {
+        const int p2Y = (height() / 2) + 12;
+        m_hudP2Label->setGeometry(14, p2Y, hudW, 28);
+    }
 }
 
 void DeepDiveWidget::setHudVisible(bool visible) {
     m_hudVisible = visible;
     if (!m_hudLabel) return;
 
-    if (m_hudVisible && m_worldReady && !m_isLoading && m_appMode == AppMode::Playing) {
+    const bool showNow = m_hudVisible && m_worldReady && !m_isLoading && m_appMode == AppMode::Playing;
+    if (showNow) {
         updateHudGeometry();
         m_lastHudUpdateNs = 0;
         updateHudOverlay();
         m_hudLabel->show();
         m_hudLabel->raise();
+
+        if (m_hudP2Label) {
+            if (m_engine && m_engine->isMultiplayer()) {
+                m_hudP2Label->show();
+                m_hudP2Label->raise();
+            } else {
+                m_hudP2Label->hide();
+            }
+        }
         if (m_loadingOverlay && m_loadingOverlay->isVisible()) {
             m_loadingOverlay->raise();
         }
     } else {
         m_hudLabel->hide();
+        if (m_hudP2Label) {
+            m_hudP2Label->hide();
+        }
     }
 }
 
 void DeepDiveWidget::updateHudOverlay() {
-    if (!m_hudLabel) return;
+    if (!m_hudLabel || !m_engine) return;
 
     const QString audioStatus = m_audioEngine
                                     ? QString("%1% | Music: %2")
                                           .arg(qRound(m_audioEngine->volume() * 100.0f))
                                           .arg(m_audioEngine->isMusicMuted() ? "OFF" : "ON")
                                     : QString("OFF");
-    const QString padStatus = m_gamepadConnected
-                                  ? (m_gamepadIsXInput ? "XInput" : "HID")
-                                  : "OFF";
+
+    QString padStatus = "OFF";
+    if (m_connectedGamepads == 1) {
+        padStatus = m_padIsXInput[0] ? "XInput" : "HID";
+    } else if (m_connectedGamepads >= 2) {
+        padStatus = QString("%1+%2")
+        .arg(m_padIsXInput[0] ? "XI" : "HID")
+            .arg(m_padIsXInput[1] ? "XI" : "HID");
+    }
+
     const char* tessStatus = !m_render->tessellationSupported()
                                  ? "N/A"
                                  : (m_render->tessellationEnabled() ? "ON" : "OFF");
 
-    const QString depthOrAlt = m_engine->isPlayerAirborne()
-                                   ? QString("Alt: +%1m").arg(qRound(std::max(0.0f, m_engine->surfaceAltitude())))
-                                   : QString("Depth: %1m").arg(qRound(m_engine->diveDepth()));
-
-    const QString viewTag = m_engine->hasPlayerAvatar()
-                                ? QString(" [%1]").arg(m_engine->thirdPersonViewName())
-                                : QString();
-    const QString lightsTag = (m_engine->cameraMode() == CameraMode::ThirdPersonBathyscaphe)
-                                  ? (m_engine->isHeadlightEnabled() ? QString(" [Lights: ON]") : QString(" [Lights: OFF]"))
-                                  : QString();
-    const QString camExtraTag = viewTag + lightsTag;
-
-    QString statusTag;
-    if (m_engine->bulletTimeFactor() > 0.15f) {
-        statusTag = QString("[BULLET-TIME %1x]").arg(m_engine->timeScale(), 0, 'f', 2);
-    } else if (m_engine->isPlayerColliding()) {
-        statusTag = "[COLLISION]";
-    }
+    auto formatPlayerSummary = [&](int pi) -> QString {
+        const QString depthOrAlt = m_engine->isPlayerAirborne(pi)
+        ? QString("Alt: +%1m").arg(qRound(std::max(0.0f, m_engine->surfaceAltitude(pi))))
+        : QString("Depth: %1m").arg(qRound(m_engine->diveDepth(pi)));
+        const QString viewTag = m_engine->hasPlayerAvatar(pi)
+                                    ? QString(" [%1]").arg(m_engine->thirdPersonViewName(pi))
+                                    : QString();
+        const QString lightsTag = (m_engine->cameraMode(pi) == CameraMode::ThirdPersonBathyscaphe)
+                                      ? (m_engine->isHeadlightEnabled(pi) ? QString(" [Lights: ON]") : QString(" [Lights: OFF]"))
+                                      : QString();
+        QString statusTag;
+        if (m_engine->bulletTimeFactor() > 0.15f) {
+            statusTag = QString(" [BULLET-TIME %1x]").arg(m_engine->timeScale(), 0, 'f', 2);
+        } else if (m_engine->isPlayerColliding(pi)) {
+            statusTag = " [COLLISION]";
+        }
+        return QString("Cam: %1%2%3 | %4 | R: %5m%6")
+            .arg(m_engine->cameraModeName(pi))
+            .arg(viewTag)
+            .arg(lightsTag)
+            .arg(depthOrAlt)
+            .arg(qRound(m_engine->radialDistance(pi)))
+            .arg(statusTag);
+    };
 
     const FrameRenderStats& st = m_render->stats();
+    const bool mp = m_engine->isMultiplayer();
+    const QString mpTag = !mp
+                              ? QString()
+                              : (m_mpMode == MultiplayerMode::KeyboardAndGamepad
+                                     ? QString(" | 2P: KB+Pad")
+                                     : QString(" | 2P: 2 Pads"));
 
+    const QString p1Prefix = mp ? QString("P1 (Blue) | ") : QString();
     const QString hud = QString(
-                            "GPU: %1 | GL %2.%3 | %4x MSAA | Tess: %5 | Shadows: %6 | PostFX: %7 | Audio: %8 | Pad: %9 | FPS: %10\n"
-                            "Chunks: %11/%12 (LOD0:%13 LOD1:%14 LOD2:%15 LOD3:%16) | Props: %17 | Tris: %18k | Fish: %19+%20 | Mantas: %21+%22 | Anglers: %23 | Gulls: %24 | Crabs: %25\n"
-                            "Cam: %26%27 | %28 | R: %29m %30 | Seed: %31 | Biome: %32 | [C/L3] Cam [Y] View [H] Lights [`] HUD [F/R3] Wire [T] Tess [B] Biome [K] Whale [Alt+Enter] FS"
+                            "GPU: %1 | GL %2.%3 | %4x MSAA | Tess: %5 | Shadows: %6 | PostFX: %7 | Audio: %8 | Pad: %9%10 | FPS: %11\n"
+                            "Chunks: %12/%13 (LOD0:%14 LOD1:%15 LOD2:%16 LOD3:%17) | Props: %18 | Tris: %19k | Fish: %20+%21 | Mantas: %22+%23 | Anglers: %24 | Gulls: %25 | Crabs: %26\n"
+                            "%27%28 | Seed: %29 | Biome: %30 | [C/L3] Cam [Y] View [H] Lights [`] HUD [F/R3] Wire [T] Tess [B] Biome [K] Whale [Alt+Enter] FS"
                             )
                             .arg(m_render->glRendererInfo())
                             .arg(m_render->glMajorVersion())
@@ -287,6 +407,7 @@ void DeepDiveWidget::updateHudOverlay() {
                             .arg(m_render->postProcessEnabled() ? "ON" : "OFF")
                             .arg(audioStatus)
                             .arg(padStatus)
+                            .arg(mpTag)
                             .arg(qRound(m_fps))
                             .arg(st.visibleChunks)
                             .arg(st.totalChunks)
@@ -303,15 +424,34 @@ void DeepDiveWidget::updateHudOverlay() {
                             .arg(st.visibleAnglers)
                             .arg(st.visibleSeagulls)
                             .arg(st.visibleCrabs)
-                            .arg(m_engine->cameraModeName())
-                            .arg(camExtraTag)
-                            .arg(depthOrAlt)
-                            .arg(qRound(m_engine->radialDistance()))
-                            .arg(statusTag)
+                            .arg(p1Prefix)
+                            .arg(formatPlayerSummary(0))
                             .arg(m_seed)
                             .arg(m_engine->biomeName());
 
     m_hudLabel->setText(hud);
+
+    if (m_hudP2Label) {
+        if (mp) {
+            const int p2Pad = playerGamepadIndex(1);
+            const bool p2PadOk = (p2Pad >= 0 && p2Pad < GamepadInput::MAX_GAMEPADS && m_padConnected[p2Pad]);
+            const QString p2Ctrl = p2PadOk
+                                       ? QString("Pad %1 (%2)").arg(p2Pad + 1).arg(m_padIsXInput[p2Pad] ? "XInput" : "HID")
+                                       : QString("Pad %1 (Disconnected)").arg(p2Pad + 1);
+            const float partnerDist = (m_engine->playerPosition(0) - m_engine->playerPosition(1)).length();
+            m_hudP2Label->setText(
+                QString("P2 (Green) | %1 | Dist to P1: %2m | Input: %3 | [L3] Cam [LB] Whale [Start] Menu")
+                    .arg(formatPlayerSummary(1))
+                    .arg(qRound(partnerDist))
+                    .arg(p2Ctrl));
+            if (m_hudLabel->isVisible() && !m_hudP2Label->isVisible()) {
+                m_hudP2Label->show();
+                m_hudP2Label->raise();
+            }
+        } else {
+            m_hudP2Label->hide();
+        }
+    }
 }
 
 void DeepDiveWidget::createLoadingOverlay() {
@@ -425,7 +565,7 @@ void DeepDiveWidget::setMouseCapture(bool enable) {
             static_cast<double>(globalCenter.x()),
             static_cast<double>(globalCenter.y()),
             [this](float dx, float dy) {
-                if (!m_worldReady || m_isLoading || m_appMode == AppMode::PausedMenu) {
+                if (!m_worldReady || m_isLoading || m_appMode == AppMode::PausedMenu || !shouldCaptureMouse()) {
                     return;
                 }
                 m_pendingMouseYawDelta += dx * 0.0028f;
@@ -450,8 +590,6 @@ void DeepDiveWidget::initializeGL() {
     m_glContextReady = true;
     setAutoFillBackground(false);
 
-    // Release the first frame so the window and progress bar appear immediately,
-    // then run stepped shader compilation and background world generation.
     if (!m_startupScheduled) {
         m_startupScheduled = true;
         QTimer::singleShot(30, this, &DeepDiveWidget::beginInitialStartup);
@@ -562,6 +700,9 @@ void DeepDiveWidget::startAsyncWorldLoad(uint32_t seed, bool generateRockTex, bo
     if (m_hudLabel) {
         m_hudLabel->hide();
     }
+    if (m_hudP2Label) {
+        m_hudP2Label->hide();
+    }
     if (m_photoHintLabel) {
         m_photoHintLabel->hide();
     }
@@ -636,16 +777,16 @@ void DeepDiveWidget::tryFinishLoading() {
 
     if (m_audioEngine) {
         m_audioEngine->setWorldSeed(pending->seed);
-        m_audioEngine->updateState(m_engine->cameraPosition().y(),
+        m_audioEngine->updateState(m_engine->cameraPosition(0).y(),
                                    0.0f,
                                    m_engine->audioBiomeIndex(),
-                                   m_engine->isCameraAboveWater(),
+                                   m_engine->isCameraAboveWater(0),
                                    m_engine->timeScale());
         m_audioEngine->setPaused(false);
     }
 
     m_timer.start(0);
-    if (isActiveWindow()) {
+    if (shouldCaptureMouse() && isActiveWindow()) {
         setMouseCapture(true);
     }
     update();
@@ -654,7 +795,10 @@ void DeepDiveWidget::tryFinishLoading() {
 void DeepDiveWidget::resizeGL(int w, int h) {
     if (!m_glInitComplete) return;
     const qreal dpr = devicePixelRatioF();
-    m_render->resize(int(w * dpr), int(h * dpr));
+    const int physW = std::max(64, int(w * dpr));
+    const int physH = std::max(64, int(h * dpr));
+    const bool split = (m_engine && m_engine->isMultiplayer() && m_appMode != AppMode::PhotoMode);
+    m_render->resize(physW, split ? std::max(64, physH / 2) : physH);
 }
 
 void DeepDiveWidget::applyNativeWindowIcon() {
@@ -694,6 +838,16 @@ void DeepDiveWidget::createPauseMenuOverlay() {
             this, &DeepDiveWidget::resumeFromPauseMenu);
     connect(m_pauseMenu, &PauseMenuOverlay::photoModeRequested,
             this, &DeepDiveWidget::enterPhotoMode);
+    connect(m_pauseMenu, &PauseMenuOverlay::multiplayerModeRequested,
+            this, [this](int mode) {
+                const int clamped = std::clamp(mode, 0, 2);
+                setMultiplayerMode(static_cast<MultiplayerMode>(clamped));
+            });
+    connect(m_pauseMenu, &PauseMenuOverlay::reunitePlayersRequested,
+            this, [this]() {
+                reunitePlayers();
+                resumeFromPauseMenu();
+            });
     connect(m_pauseMenu, &PauseMenuOverlay::exitRequested,
             this, [this]() {
                 if (QWidget* win = window()) {
@@ -757,10 +911,13 @@ void DeepDiveWidget::enterPauseMenu() {
     }
 
     if (m_hudLabel) m_hudLabel->hide();
+    if (m_hudP2Label) m_hudP2Label->hide();
     if (m_photoHintLabel) m_photoHintLabel->hide();
 
     if (m_pauseMenu) {
         m_pauseMenu->setGeometry(rect());
+        m_pauseMenu->setMultiplayerMode(static_cast<int>(m_mpMode));
+        m_pauseMenu->setGamepadStatus(m_connectedGamepads, m_padIsXInput[0], m_padIsXInput[1]);
         m_pauseMenu->openMainMenu();
     }
 }
@@ -784,8 +941,10 @@ void DeepDiveWidget::resumeFromPauseMenu() {
         m_audioEngine->setPaused(false);
     }
 
-    if (isActiveWindow()) {
+    if (shouldCaptureMouse() && isActiveWindow()) {
         setMouseCapture(true);
+    } else {
+        setMouseCapture(false);
     }
 }
 
@@ -807,6 +966,7 @@ void DeepDiveWidget::enterPhotoMode() {
 
     if (m_pauseMenu) m_pauseMenu->hide();
     if (m_hudLabel) m_hudLabel->hide();
+    if (m_hudP2Label) m_hudP2Label->hide();
 
     if (m_photoHintLabel) {
         m_photoHintVisible = true;
@@ -915,10 +1075,17 @@ void DeepDiveWidget::paintGL() {
 
     const float dt = std::min(rawDt, 0.05f);
 
-    // Poll gamepad in all modes (Playing / PausedMenu / PhotoMode)
-    const GamepadState gp = m_gamepad.poll(dt);
-    m_gamepadConnected = gp.connected;
-    m_gamepadIsXInput = gp.isXInput;
+    // Poll up to 2 distinct gamepads in all modes (Playing / PausedMenu / PhotoMode)
+    const auto pads = m_gamepad.pollAll(dt);
+    m_connectedGamepads = m_gamepad.connectedCount();
+    for (int i = 0; i < GamepadInput::MAX_GAMEPADS; ++i) {
+        m_padConnected[i] = pads[i].connected;
+        m_padIsXInput[i]  = pads[i].isXInput;
+    }
+
+    const qreal dpr = devicePixelRatioF();
+    const int physW = std::max(64, int(width() * dpr));
+    const int physH = std::max(64, int(height() * dpr));
 
     // --- 1. PAUSED MENU MODE (world & audio frozen) ---
     if (m_appMode == AppMode::PausedMenu) {
@@ -926,52 +1093,57 @@ void DeepDiveWidget::paintGL() {
             m_menuStickCooldown = std::max(0.0f, m_menuStickCooldown - dt);
         }
 
-        if (gp.connected && m_pauseMenu) {
-            if (gp.toggleMenu) {
-                resumeFromPauseMenu();
-            } else if (gp.menuBack) {
-                m_pauseMenu->handleBack();
-            } else if (gp.menuConfirm) {
-                m_pauseMenu->activateSelected();
-            } else {
-                int navY = 0;
-                int navX = 0;
-                if (gp.volumeUp)      navY = -1;
-                if (gp.volumeDown)    navY =  1;
-                if (gp.toggleShadows || gp.tabPrev) navX = -1;
-                if (gp.toggleMute    || gp.tabNext) navX =  1;
+        if (m_pauseMenu) {
+            m_pauseMenu->setGamepadStatus(m_connectedGamepads, m_padIsXInput[0], m_padIsXInput[1]);
 
-                if (navY == 0 && m_menuStickCooldown <= 0.0f) {
-                    if (gp.moveY > 0.55f)       { navY = -1; m_menuStickCooldown = 0.22f; }
-                    else if (gp.moveY < -0.55f) { navY =  1; m_menuStickCooldown = 0.22f; }
-                }
-                if (navX == 0 && m_menuStickCooldown <= 0.0f) {
-                    if (gp.moveX < -0.55f)      { navX = -1; m_menuStickCooldown = 0.22f; }
-                    else if (gp.moveX > 0.55f)  { navX =  1; m_menuStickCooldown = 0.22f; }
-                }
+            for (int i = 0; i < GamepadInput::MAX_GAMEPADS; ++i) {
+                const auto& gp = pads[i];
+                if (!gp.connected) continue;
 
-                if (navY != 0) m_pauseMenu->navigateVertical(navY);
-                if (navX != 0) m_pauseMenu->navigateHorizontal(navX);
+                if (gp.toggleMenu) {
+                    resumeFromPauseMenu();
+                    break;
+                } else if (gp.menuBack) {
+                    m_pauseMenu->handleBack();
+                    break;
+                } else if (gp.menuConfirm) {
+                    m_pauseMenu->activateSelected();
+                    break;
+                } else {
+                    int navY = 0;
+                    int navX = 0;
+                    if (gp.volumeUp)      navY = -1;
+                    if (gp.volumeDown)    navY =  1;
+                    if (gp.toggleShadows || gp.tabPrev) navX = -1;
+                    if (gp.toggleMute    || gp.tabNext) navX =  1;
+
+                    if (navY == 0 && m_menuStickCooldown <= 0.0f) {
+                        if (gp.moveY > 0.55f)       { navY = -1; m_menuStickCooldown = 0.22f; }
+                        else if (gp.moveY < -0.55f) { navY =  1; m_menuStickCooldown = 0.22f; }
+                    }
+                    if (navX == 0 && m_menuStickCooldown <= 0.0f) {
+                        if (gp.moveX < -0.55f)      { navX = -1; m_menuStickCooldown = 0.22f; }
+                        else if (gp.moveX > 0.55f)  { navX =  1; m_menuStickCooldown = 0.22f; }
+                    }
+
+                    if (navY != 0) m_pauseMenu->navigateVertical(navY);
+                    if (navX != 0) m_pauseMenu->navigateHorizontal(navX);
+                    if (navY != 0 || navX != 0) break;
+                }
             }
         }
 
-        const qreal dpr = devicePixelRatioF();
-        const int physW = std::max(64, int(width() * dpr));
-        const int physH = std::max(64, int(height() * dpr));
-        m_render->render(*m_engine, physW, physH, defaultFramebufferObject());
+        m_render->render(*m_engine, physW, physH, defaultFramebufferObject(), false);
         return;
     }
 
-    // --- 2. PHOTO MODE (world & audio frozen, free camera active) ---
+    // --- 2. PHOTO MODE (world & audio frozen, full-screen free camera) ---
     if (m_appMode == AppMode::PhotoMode) {
+        const GamepadState& gp = pads[0];
         if (gp.connected) {
             if (gp.toggleMenu || gp.menuBack) {
                 exitPhotoModeToMenu();
-                const qreal dpr = devicePixelRatioF();
-                m_render->render(*m_engine,
-                                 std::max(64, int(width() * dpr)),
-                                 std::max(64, int(height() * dpr)),
-                                 defaultFramebufferObject());
+                m_render->render(*m_engine, physW, physH, defaultFramebufferObject(), false);
                 return;
             }
             if (gp.toggleHud && m_photoHintLabel) {
@@ -1007,112 +1179,158 @@ void DeepDiveWidget::paintGL() {
         }
 
         m_engine->updatePhotoCamera(dt, photoInput);
-
-        const qreal dpr = devicePixelRatioF();
-        const int physW = std::max(64, int(width() * dpr));
-        const int physH = std::max(64, int(height() * dpr));
-        m_render->render(*m_engine, physW, physH, defaultFramebufferObject());
+        m_render->render(*m_engine, physW, physH, defaultFramebufferObject(), /*forceSingleView=*/true);
         return;
     }
 
-    // --- 3. NORMAL PLAYING MODE ---
-    if (gp.connected) {
-        if (gp.toggleMenu) {
+    // --- 3. NORMAL PLAYING MODE (SINGLE OR LOCAL SPLIT-SCREEN) ---
+    // Any connected gamepad's Start/Menu button opens the pause menu
+    for (int i = 0; i < GamepadInput::MAX_GAMEPADS; ++i) {
+        if (pads[i].connected && pads[i].toggleMenu) {
             enterPauseMenu();
-            const qreal dpr = devicePixelRatioF();
-            m_render->render(*m_engine,
-                             std::max(64, int(width() * dpr)),
-                             std::max(64, int(height() * dpr)),
-                             defaultFramebufferObject());
+            m_render->render(*m_engine, physW, physH, defaultFramebufferObject(), false);
             return;
-        }
-        if (gp.cycleCamera)     { m_engine->cycleCameraMode();   m_lastHudUpdateNs = 0; }
-        if (gp.toggleBiome)     { m_engine->cycleBiome();        m_lastHudUpdateNs = 0; }
-        if (gp.togglePostFx)    { m_render->togglePostProcess(); m_lastHudUpdateNs = 0; }
-        if (gp.toggleShadows)   { m_render->toggleShadows();     m_lastHudUpdateNs = 0; }
-        if (gp.toggleHud)       { setHudVisible(!m_hudVisible); }
-        if (gp.toggleWireframe) { m_render->toggleWireframe();   m_lastHudUpdateNs = 0; }
-        if (gp.toggleMute && m_audioEngine) { m_audioEngine->toggleMusicMute();    m_lastHudUpdateNs = 0; }
-        if (gp.volumeUp   && m_audioEngine) { m_audioEngine->adjustVolume(0.05f);  m_lastHudUpdateNs = 0; }
-        if (gp.volumeDown && m_audioEngine) { m_audioEngine->adjustVolume(-0.05f); m_lastHudUpdateNs = 0; }
-        if (gp.summonWhale) {
-            m_engine->summonWhaleNearPlayer();
-            if (m_audioEngine) m_audioEngine->triggerWhaleCall();
-            m_gamepad.triggerRumble(0.42f, 0.14f, 0.35f);
         }
     }
 
-    // Gather continuous movement and look inputs for the simulation engine
-    EngineInput input;
-    input.yawDelta = m_pendingMouseYawDelta;
-    input.pitchDelta = m_pendingMousePitchDelta;
-    m_pendingMouseYawDelta = 0.0f;
+    // Dispatch discrete gamepad actions according to multiplayer input mapping
+    const int activePlayers = m_engine->playerCount();
+    for (int pi = 0; pi < activePlayers; ++pi) {
+        const int padIdx = playerGamepadIndex(pi);
+        if (padIdx >= 0 && padIdx < GamepadInput::MAX_GAMEPADS && pads[padIdx].connected) {
+            handleGamepadWorldAction(pads[padIdx], pi, padIdx);
+        }
+    }
+
+    // Build continuous inputs for P1 and (if active) P2
+    std::array<EngineInput, DeepDiveEngine::MAX_PLAYERS> inputs{};
+
+    const float mouseYaw   = m_pendingMouseYawDelta;
+    const float mousePitch = m_pendingMousePitchDelta;
+    m_pendingMouseYawDelta   = 0.0f;
     m_pendingMousePitchDelta = 0.0f;
 
-    if (m_pressedKeys.contains(Qt::Key_W))       input.moveForward += 1.0f;
-    if (m_pressedKeys.contains(Qt::Key_S))       input.moveForward -= 1.0f;
-    if (m_pressedKeys.contains(Qt::Key_D))       input.moveRight   += 1.0f;
-    if (m_pressedKeys.contains(Qt::Key_A))       input.moveRight   -= 1.0f;
-    if (m_pressedKeys.contains(Qt::Key_Space))   input.moveUp      += 1.0f;
-    if (m_pressedKeys.contains(Qt::Key_Control)) input.moveUp      -= 1.0f;
-    input.sprint = m_pressedKeys.contains(Qt::Key_Shift);
+    if (m_mpMode != MultiplayerMode::TwoGamepads) {
+        auto& in0 = inputs[0];
+        in0.yawDelta   = mouseYaw;
+        in0.pitchDelta = mousePitch;
+        if (m_pressedKeys.contains(Qt::Key_W))       in0.moveForward += 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_S))       in0.moveForward -= 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_D))       in0.moveRight   += 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_A))       in0.moveRight   -= 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_Space))   in0.moveUp      += 1.0f;
+        if (m_pressedKeys.contains(Qt::Key_Control)) in0.moveUp      -= 1.0f;
+        in0.sprint = m_pressedKeys.contains(Qt::Key_Shift);
+    }
 
-    if (gp.connected) {
-        input.yawDelta    += gp.lookX * 2.15f * dt;
-        input.pitchDelta  += gp.lookY * 1.65f * dt;
-        input.moveForward += gp.moveY;
-        input.moveRight   += gp.moveX;
-        input.moveUp      += gp.vertical;
-        input.sprint       = input.sprint || gp.sprint;
+    for (int pi = 0; pi < activePlayers; ++pi) {
+        const int padIdx = playerGamepadIndex(pi);
+        if (padIdx >= 0 && padIdx < GamepadInput::MAX_GAMEPADS && pads[padIdx].connected) {
+            const auto& gp = pads[padIdx];
+            auto& in = inputs[pi];
+            in.yawDelta    += gp.lookX * 2.15f * dt;
+            in.pitchDelta  += gp.lookY * 1.65f * dt;
+            in.moveForward += gp.moveY;
+            in.moveRight   += gp.moveX;
+            in.moveUp      += gp.vertical;
+            in.sprint       = in.sprint || gp.sprint;
+        }
     }
 
     // Step underwater & airborne simulation
-    const EngineStepEvents events = m_engine->update(dt, input);
+    const auto stepEvents = m_engine->update(dt, inputs);
 
-    // Tactile rumble feedback for collisions and water-surface breaching/splashdown
-    if (gp.connected) {
-        if (events.breachedSurface) {
-            const float s = std::clamp(events.splashIntensity, 0.45f, 1.0f);
-            m_gamepad.triggerRumble(0.28f * s, 0.58f * s, 0.18f);
-        } else if (events.splashedDown) {
-            const float s = std::clamp(events.splashIntensity, 0.40f, 1.0f);
-            m_gamepad.triggerRumble(0.64f * s, 0.30f * s, 0.22f);
-        } else if (events.playerCollisionImpact && events.collisionImpactSpeed > 1.8f) {
-            const float intensity = std::clamp(events.collisionImpactSpeed / 16.0f, 0.15f, 0.60f);
-            m_gamepad.triggerRumble(intensity, intensity * 0.45f, 0.14f);
+    // Individual tactile rumble feedback routed to each player's assigned gamepad
+    for (int pi = 0; pi < activePlayers; ++pi) {
+        const int padIdx = playerGamepadIndex(pi);
+        if (padIdx < 0 || padIdx >= GamepadInput::MAX_GAMEPADS || !pads[padIdx].connected) {
+            continue;
+        }
+        const auto& ev = stepEvents[pi];
+        if (ev.breachedSurface) {
+            const float s = std::clamp(ev.splashIntensity, 0.45f, 1.0f);
+            m_gamepad.triggerRumbleFor(padIdx, 0.28f * s, 0.58f * s, 0.18f);
+        } else if (ev.splashedDown) {
+            const float s = std::clamp(ev.splashIntensity, 0.40f, 1.0f);
+            m_gamepad.triggerRumbleFor(padIdx, 0.64f * s, 0.30f * s, 0.22f);
+        } else if (ev.playerCollisionImpact && ev.collisionImpactSpeed > 1.8f) {
+            const float intensity = std::clamp(ev.collisionImpactSpeed / 16.0f, 0.15f, 0.60f);
+            m_gamepad.triggerRumbleFor(padIdx, intensity, intensity * 0.45f, 0.14f);
         }
     }
 
-    // Dual-medium audio state (camera-driven so 3rd-person water crossings feel exact)
+    // Shared dual-medium audio state across active players
     if (m_audioEngine) {
-        m_audioEngine->updateState(m_engine->cameraPosition().y(),
-                                   m_engine->cameraSpeed(),
-                                   m_engine->audioBiomeIndex(),
-                                   m_engine->isCameraAboveWater(),
-                                   m_engine->timeScale());
-        m_audioEngine->setDiverBreathing(
-            m_engine->isDiverCameraMode() && !m_engine->isCameraAboveWater(),
-            m_engine->diverAnimator().isExhaling(),
-            m_engine->diverAnimator().breathPhase());
+        float audioCamY = m_engine->cameraPosition(0).y();
+        float audioSpeed = m_engine->cameraSpeed(0);
+        bool audioAboveWater = m_engine->isCameraAboveWater(0);
 
-        if (events.breachedSurface) {
-            m_audioEngine->triggerSplash(true, events.splashIntensity);
-        } else if (events.splashedDown) {
-            m_audioEngine->triggerSplash(false, events.splashIntensity);
-        } else if (events.cameraCrossedSurface) {
-            m_audioEngine->triggerSplash(events.cameraEnteredAir, events.splashIntensity * 0.65f);
+        if (activePlayers > 1) {
+            const bool p0Above = m_engine->isCameraAboveWater(0);
+            const bool p1Above = m_engine->isCameraAboveWater(1);
+            audioAboveWater = p0Above && p1Above;
+            audioSpeed = std::max(m_engine->cameraSpeed(0), m_engine->cameraSpeed(1));
+            if (audioAboveWater) {
+                audioCamY = std::max(m_engine->cameraPosition(0).y(), m_engine->cameraPosition(1).y());
+            } else if (!p0Above && !p1Above) {
+                audioCamY = std::max(m_engine->cameraPosition(0).y(), m_engine->cameraPosition(1).y());
+            } else {
+                audioCamY = p0Above ? m_engine->cameraPosition(1).y() : m_engine->cameraPosition(0).y();
+            }
         }
 
-        if (events.whaleCalled) {
+        m_audioEngine->updateState(audioCamY,
+                                   audioSpeed,
+                                   m_engine->audioBiomeIndex(),
+                                   audioAboveWater,
+                                   m_engine->timeScale());
+
+        // Trigger diver regulator breathing audio if any active player is a submerged scuba diver
+        int breathingDiver = -1;
+        for (int pi = 0; pi < activePlayers; ++pi) {
+            if (m_engine->isDiverCameraMode(pi) && !m_engine->isCameraAboveWater(pi)) {
+                breathingDiver = pi;
+                if (m_engine->diverAnimator(pi).isExhaling()) break;
+            }
+        }
+        if (breathingDiver >= 0) {
+            m_audioEngine->setDiverBreathing(true,
+                                             m_engine->diverAnimator(breathingDiver).isExhaling(),
+                                             m_engine->diverAnimator(breathingDiver).breathPhase());
+        } else {
+            m_audioEngine->setDiverBreathing(false, false, 0.0f);
+        }
+
+        bool anyBreach = false;
+        bool anySplashDown = false;
+        bool anyCamCross = false;
+        bool camEnteredAir = false;
+        float maxSplash = 0.0f;
+        bool anyWhaleCall = false;
+
+        for (int pi = 0; pi < activePlayers; ++pi) {
+            const auto& ev = stepEvents[pi];
+            if (ev.breachedSurface)      { anyBreach = true;     maxSplash = std::max(maxSplash, ev.splashIntensity); }
+            if (ev.splashedDown)         { anySplashDown = true; maxSplash = std::max(maxSplash, ev.splashIntensity); }
+            if (ev.cameraCrossedSurface) { anyCamCross = true;   camEnteredAir = camEnteredAir || ev.cameraEnteredAir; maxSplash = std::max(maxSplash, ev.splashIntensity); }
+            if (ev.whaleCalled)          { anyWhaleCall = true; }
+        }
+
+        if (anyBreach) {
+            m_audioEngine->triggerSplash(true, maxSplash);
+        } else if (anySplashDown) {
+            m_audioEngine->triggerSplash(false, maxSplash);
+        } else if (anyCamCross) {
+            m_audioEngine->triggerSplash(camEnteredAir, maxSplash * 0.65f);
+        }
+
+        if (anyWhaleCall) {
             m_audioEngine->triggerWhaleCall();
         }
     }
 
-    // Render current engine state
-    const qreal dpr = devicePixelRatioF();
-    const int physW = std::max(64, int(width() * dpr));
-    const int physH = std::max(64, int(height() * dpr));
-    m_render->render(*m_engine, physW, physH, defaultFramebufferObject());
+    // Render current engine state (single view or horizontal split-screen)
+    m_render->render(*m_engine, physW, physH, defaultFramebufferObject(), false);
 
     if (m_hudVisible && m_hudLabel) {
         if (!m_hudLabel->isVisible()) {
@@ -1230,18 +1448,27 @@ void DeepDiveWidget::keyPressEvent(QKeyEvent* event) {
         return;
     }
 
-    if (key == Qt::Key_C) {
-        m_engine->cycleCameraMode();
-        m_lastHudUpdateNs = 0;
-    } else if (key == Qt::Key_Y) {
-        if (m_engine->hasPlayerAvatar()) {
-            m_engine->cycleThirdPersonView();
+    // Player 1 keyboard actions (disabled when both players use gamepads)
+    if (m_mpMode != MultiplayerMode::TwoGamepads) {
+        if (key == Qt::Key_C) {
+            m_engine->cycleCameraMode(0);
             m_lastHudUpdateNs = 0;
+            return;
+        } else if (key == Qt::Key_Y) {
+            if (m_engine->hasPlayerAvatar(0)) {
+                m_engine->cycleThirdPersonView(0);
+                m_lastHudUpdateNs = 0;
+            }
+            return;
+        } else if (key == Qt::Key_H) {
+            m_engine->toggleHeadlight(0);
+            m_lastHudUpdateNs = 0;
+            return;
         }
-    } else if (key == Qt::Key_H) {
-        m_engine->toggleHeadlight();
-        m_lastHudUpdateNs = 0;
-    } else if (key == Qt::Key_B) {
+    }
+
+    // Shared world & graphics hotkeys
+    if (key == Qt::Key_B) {
         m_engine->cycleBiome();
         m_lastHudUpdateNs = 0;
     } else if (key == Qt::Key_R) {
@@ -1265,7 +1492,7 @@ void DeepDiveWidget::keyPressEvent(QKeyEvent* event) {
             m_lastHudUpdateNs = 0;
         }
     } else if (key == Qt::Key_K) {
-        m_engine->summonWhaleNearPlayer();
+        m_engine->summonWhaleNearPlayer(0);
         if (m_audioEngine) m_audioEngine->triggerWhaleCall();
     }
 }
@@ -1282,7 +1509,7 @@ void DeepDiveWidget::mousePressEvent(QMouseEvent* event) {
 }
 
 void DeepDiveWidget::mouseMoveEvent(QMouseEvent* event) {
-    if (!m_worldReady || m_isLoading || m_appMode == AppMode::PausedMenu) return;
+    if (!m_worldReady || m_isLoading || m_appMode == AppMode::PausedMenu || !shouldCaptureMouse()) return;
     if (!m_mouseCaptured) {
         if (!m_userReleasedMouse && isActiveWindow()) {
             setMouseCapture(true);
@@ -1291,7 +1518,6 @@ void DeepDiveWidget::mouseMoveEvent(QMouseEvent* event) {
     }
 
 #ifdef Q_OS_MACOS
-    // Относительные дельты обрабатываются напрямую в MacMouseCapture через NSEvent
     Q_UNUSED(event);
     return;
 #else
@@ -1321,7 +1547,7 @@ void DeepDiveWidget::mouseReleaseEvent(QMouseEvent* event) {
 
 void DeepDiveWidget::focusInEvent(QFocusEvent* event) {
     QOpenGLWidget::focusInEvent(event);
-    if (m_worldReady && !m_isLoading && m_appMode != AppMode::PausedMenu && !m_userReleasedMouse) {
+    if (m_worldReady && !m_isLoading && shouldCaptureMouse() && !m_userReleasedMouse) {
         setMouseCapture(true);
     }
 }

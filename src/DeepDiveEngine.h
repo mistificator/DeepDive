@@ -61,9 +61,10 @@ struct BiomeVisuals {
 
 class DeepDiveEngine {
 public:
+    static constexpr int MAX_PLAYERS         = 2;
     static constexpr int MAX_LURE_LIGHTS     = 8;
     static constexpr int MAX_SPRAY_PARTICLES = 384;
-    static constexpr int MAX_DIVER_BUBBLES   = 220;
+    static constexpr int MAX_DIVER_BUBBLES   = 360;
 
     DeepDiveEngine();
     ~DeepDiveEngine() = default;
@@ -71,15 +72,23 @@ public:
     // World lifecycle & simulation step (dt is real frame delta time in seconds)
     void setWorld(WorldData&& world, uint32_t seed);
     EngineStepEvents update(float dt, const EngineInput& input);
+    std::array<EngineStepEvents, MAX_PLAYERS> update(
+        float dt, const std::array<EngineInput, MAX_PLAYERS>& inputs);
 
-    // World & gameplay actions
+    // Local split-screen multiplayer control
+    void setMultiplayerEnabled(bool enabled);
+    bool isMultiplayer() const { return m_playerCount > 1; }
+    int playerCount() const { return m_playerCount; }
+    void reunitePlayers();
+
+    // World & per-player gameplay actions
     void cycleBiome();
-    void cycleCameraMode();
-    void cycleThirdPersonView();
-    void toggleHeadlight();
-    void summonWhaleNearPlayer();
+    void cycleCameraMode(int playerIdx = 0);
+    void cycleThirdPersonView(int playerIdx = 0);
+    void toggleHeadlight(int playerIdx = 0);
+    void summonWhaleNearPlayer(int playerIdx = 0);
 
-    // Read-only state for renderer, HUD, and audio
+    // Shared world state for renderer, HUD, and audio
     const WorldData& world() const { return m_world; }
     const FaunaAgent& whale() const { return m_whale; }
     const std::array<QVector3D, MAX_LURE_LIGHTS>& lurePositions() const { return m_lurePositions; }
@@ -89,55 +98,63 @@ public:
 
     uint32_t seed() const { return m_seed; }
     float simulationTime() const { return m_time; }
-    bool isPlayerColliding() const { return m_playerColliding; }
-
-    // Surface breaching, bullet-time & dual-medium state
-    bool isPlayerAirborne() const { return m_isAirborne; }
-    bool isCameraAboveWater() const { return m_camAboveWater; }
     float timeScale() const { return m_timeScale; }
     float bulletTimeFactor() const { return m_bulletTimeFactor; }
-    float splashScreenAmount() const { return m_splashScreenAmount; }
-    float lensWetness() const { return m_lensWetness; }
-    float dynamicFovOffset() const { return m_dynamicFovOffset; }
-    float waterHeightAtCamera() const { return m_camWaterHeight; }
-    float surfaceAltitude() const;
 
-    // Camera mode, 3rd-person orbit view, avatar, diver skeleton & bathyscaphe headlight state
-    CameraMode cameraMode() const { return m_cameraMode; }
-    const char* cameraModeName() const;
-    ThirdPersonView thirdPersonView() const { return m_thirdPersonView; }
-    const char* thirdPersonViewName() const;
-    bool hasPlayerAvatar() const { return m_cameraMode != CameraMode::FirstPerson; }
-    bool isDiverCameraMode() const {
-        return m_cameraMode == CameraMode::ThirdPersonDiverMale
-               || m_cameraMode == CameraMode::ThirdPersonDiverFemale;
+    // Per-player breaching, dual-medium & collision state
+    bool isPlayerColliding(int playerIdx = 0) const { return playerState(playerIdx).colliding; }
+    bool isPlayerAirborne(int playerIdx = 0) const { return playerState(playerIdx).isAirborne; }
+    bool isCameraAboveWater(int playerIdx = 0) const { return playerState(playerIdx).camAboveWater; }
+    float splashScreenAmount(int playerIdx = 0) const { return playerState(playerIdx).splashScreenAmount; }
+    float lensWetness(int playerIdx = 0) const { return playerState(playerIdx).lensWetness; }
+    float dynamicFovOffset(int playerIdx = 0) const { return playerState(playerIdx).dynamicFovOffset; }
+    float waterHeightAtCamera(int playerIdx = 0) const { return playerState(playerIdx).camWaterHeight; }
+    float surfaceAltitude(int playerIdx = 0) const;
+
+    // Per-player camera mode, 3rd-person orbit view, avatar, diver skeleton & headlight state
+    CameraMode cameraMode(int playerIdx = 0) const { return playerState(playerIdx).cameraMode; }
+    const char* cameraModeName(int playerIdx = 0) const;
+    ThirdPersonView thirdPersonView(int playerIdx = 0) const { return playerState(playerIdx).thirdPersonView; }
+    const char* thirdPersonViewName(int playerIdx = 0) const;
+    bool hasPlayerAvatar(int playerIdx = 0) const {
+        return playerState(playerIdx).cameraMode != CameraMode::FirstPerson;
     }
-    DiverGender activeDiverGender() const {
-        return (m_cameraMode == CameraMode::ThirdPersonDiverFemale)
+    bool isDiverCameraMode(int playerIdx = 0) const {
+        const CameraMode mode = playerState(playerIdx).cameraMode;
+        return mode == CameraMode::ThirdPersonDiverMale
+               || mode == CameraMode::ThirdPersonDiverFemale;
+    }
+    DiverGender activeDiverGender(int playerIdx = 0) const {
+        return (playerState(playerIdx).cameraMode == CameraMode::ThirdPersonDiverFemale)
         ? DiverGender::Female
         : DiverGender::Male;
     }
-    const FaunaAgent& playerAvatar() const { return m_playerAvatar; }
-    const DiverAnimator& diverAnimator() const { return m_diverAnimator; }
-    const std::array<QMatrix4x4, DIVER_MAX_BONES>& diverSkinMatrices() const {
-        return m_diverAnimator.skinMatrices();
+    const FaunaAgent& playerAvatar(int playerIdx = 0) const { return playerState(playerIdx).avatar; }
+    const DiverAnimator& diverAnimator(int playerIdx = 0) const { return playerState(playerIdx).diverAnimator; }
+    const std::array<QMatrix4x4, DIVER_MAX_BONES>& diverSkinMatrices(int playerIdx = 0) const {
+        return playerState(playerIdx).diverAnimator.skinMatrices();
     }
 
-    bool isHeadlightEnabled() const { return m_headlightEnabled; }
-    bool isHeadlightActive() const {
-        return m_cameraMode == CameraMode::ThirdPersonBathyscaphe && m_headlightEnabled;
+    bool isHeadlightEnabled(int playerIdx = 0) const { return playerState(playerIdx).headlightEnabled; }
+    bool isHeadlightActive(int playerIdx = 0) const {
+        const auto& p = playerState(playerIdx);
+        return p.cameraMode == CameraMode::ThirdPersonBathyscaphe && p.headlightEnabled;
     }
-    QVector3D headlightPosition() const { return m_headlightPos; }
-    QVector3D headlightDirection() const { return m_headlightDir; }
-    QVector3D headlightColor() const;
+    QVector3D headlightPosition(int playerIdx = 0) const { return playerState(playerIdx).headlightPos; }
+    QVector3D headlightDirection(int playerIdx = 0) const { return playerState(playerIdx).headlightDir; }
+    QVector3D headlightColor(int playerIdx = 0) const;
 
-    QVector3D playerPosition() const { return m_playerPos; }
-    QVector3D cameraPosition() const { return m_camPos; }
-    QVector3D cameraForward() const;
-    QVector3D cameraRight() const;
-    float cameraSpeed() const { return m_playerVel.length(); }
-    float diveDepth() const;
-    float radialDistance() const;
+    QVector3D playerPosition(int playerIdx = 0) const { return playerState(playerIdx).pos; }
+    QVector3D playerVelocity(int playerIdx = 0) const { return playerState(playerIdx).vel; }
+    QVector3D cameraPosition(int playerIdx = 0) const { return playerState(playerIdx).camPos; }
+    QVector3D cameraForward(int playerIdx = 0) const;
+    QVector3D cameraRight(int playerIdx = 0) const;
+    float cameraSpeed(int playerIdx = 0) const { return playerState(playerIdx).vel.length(); }
+    float diveDepth(int playerIdx = 0) const;
+    float radialDistance(int playerIdx = 0) const;
+
+    // Multiplayer aura accent color: P1 (idx 0) = shimmering blue, P2 (idx 1) = shimmering green
+    QVector3D playerAuraColor(int playerIdx) const;
 
     int paletteIndex() const { return m_paletteIndex; }
     int audioBiomeIndex() const { return (m_paletteIndex == 0) ? 0 : (m_paletteIndex - 1); }
@@ -197,24 +214,74 @@ private:
         bool active = false;
     };
 
+    struct PlayerState {
+        bool colliding = false;
+        bool wasColliding = false;
+
+        // Breaching, airborne ballistics & screen wetness
+        bool isAirborne = false;
+        bool camAboveWater = false;
+        float camWaterHeight = ProcMath::WATER_SURFACE_Y;
+        float airborneTime = 0.0f;
+        float airTrailTimer = 0.0f;
+        float breachCooldown = 0.0f;
+        float surfaceWakeTimer = 0.0f;
+        float bulletTimeRealElapsed = 0.0f;
+        float splashScreenAmount = 0.0f;
+        float lensWetness = 0.0f;
+        float dynamicFovOffset = 0.0f;
+
+        // Camera mode, 3rd-person orbit rig, avatar & diver animator
+        CameraMode cameraMode = CameraMode::FirstPerson;
+        ThirdPersonView thirdPersonView = ThirdPersonView::Rear;
+        float camOrbitYaw = 0.0f;
+        float camDistMult = 1.0f;
+        float camLiftY    = 0.44f;
+        float camSideOff  = 0.0f;
+
+        FaunaAgent avatar{};
+        DiverAnimator diverAnimator;
+        float diverYawRate = 0.0f;
+        float diverBubbleAccum = 0.0f;
+        bool wasDiverExhaling = false;
+
+        bool headlightEnabled = true;
+        QVector3D headlightPos{0.0f, -6.0f, 20.0f};
+        QVector3D headlightDir{0.0f, 0.0f, -1.0f};
+
+        QVector3D pos{0.0f, -6.0f, 20.0f};
+        QVector3D vel{0.0f, 0.0f, 0.0f};
+        QVector3D camPos{0.0f, -6.0f, 20.0f};
+        float camArmDist = 0.0f;
+        float yaw = 0.0f;
+        float pitch = 0.06f;
+    };
+
     static constexpr int WHALE_COLLIDER_COUNT = 7;
 
-    QVector3D controlForward() const;
-    QVector3D controlRight() const;
-    const DiverSkeleton& activeDiverSkeleton() const;
-    void configurePlayerAvatar(bool resetOrientation);
-    float playerCollisionRadius() const;
-    float playerFloorMargin() const;
-    float playerSurfaceMargin() const;
-    float defaultCameraArmDist() const;
-    bool resolvePlayerEnvironmentCollision(float surfaceMargin);
-    void updatePlayerAvatarAndCamera(float realDt, float simDt,
+    int clampPlayerIndex(int idx) const {
+        return (idx >= 0 && idx < MAX_PLAYERS) ? idx : 0;
+    }
+    const PlayerState& playerState(int idx) const { return m_players[clampPlayerIndex(idx)]; }
+    PlayerState& playerState(int idx) { return m_players[clampPlayerIndex(idx)]; }
+
+    QVector3D controlForward(int playerIdx) const;
+    QVector3D controlRight(int playerIdx) const;
+    const DiverSkeleton& activeDiverSkeleton(int playerIdx) const;
+    void configurePlayerAvatar(int playerIdx, bool resetOrientation);
+    float playerCollisionRadius(int playerIdx) const;
+    float playerFloorMargin(int playerIdx) const;
+    float playerSurfaceMargin(int playerIdx) const;
+    float defaultCameraArmDist(int playerIdx) const;
+    bool resolvePlayerEnvironmentCollision(int playerIdx, float surfaceMargin);
+    void updatePlayerAvatarAndCamera(int playerIdx, float realDt, float simDt,
                                      const QVector3D& wishDir,
                                      float moveForward, float moveRight,
                                      bool moving, bool sprint);
     bool isCameraPointClear(const QVector3D& pt, float radius, bool allowAboveWater) const;
+    void placePlayerNearPartner(int targetIdx, int anchorIdx);
 
-    void spawnWhalePass(bool nearPlayer);
+    void spawnWhalePass(bool nearPlayer, int playerIdx = 0);
     float sampleWhaleClearance(float x, float z) const;
     float measureWhaleFreeDist(float x, float z, float yaw, float maxDist) const;
     QVector3D pickWhaleOpenWaypoint(const QVector3D& nearAnchor, float minDist, float maxDist) const;
@@ -226,7 +293,7 @@ private:
     void updateAnglerAgents(float dt);
     void updateSeagullAgents(float dt);
     void updateCrabAgents(float dt);
-    void resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed);
+    void resolveFaunaAndPlayerCollisions(std::array<float, MAX_PLAYERS>& maxPlayerImpactSpeeds);
     void refreshLureLights();
     QVector3D computeAnglerLureWorldPos(const FaunaAgent& a) const;
     void updateParticles(float dt);
@@ -239,28 +306,21 @@ private:
     void spawnDiverBubble(const QVector3D& origin, const QVector3D& initialVel, float sizeScale);
     void updateDiverBubbles(float simDt);
 
-    // World & simulation state
+    // World & shared simulation state
     WorldData m_world;
     uint32_t m_seed = 42u;
     int m_paletteIndex = 0; // 0 = Tropical Reef (Vibrant) by default
     float m_time = 0.0f;
-    bool m_playerColliding = false;
-    bool m_wasPlayerColliding = false;
-
-    // Breaching, airborne ballistics, bullet-time & screen wetness
-    bool m_isAirborne = false;
-    bool m_camAboveWater = false;
-    float m_camWaterHeight = ProcMath::WATER_SURFACE_Y;
-    float m_airborneTime = 0.0f;
-    float m_airTrailTimer = 0.0f;
-    float m_breachCooldown = 0.0f;
-    float m_surfaceWakeTimer = 0.0f;
-    float m_bulletTimeRealElapsed = 0.0f;
     float m_timeScale = 1.0f;
     float m_bulletTimeFactor = 0.0f;
-    float m_splashScreenAmount = 0.0f;
-    float m_lensWetness = 0.0f;
-    float m_dynamicFovOffset = 0.0f;
+
+    // Shared diver reference skeletons (reused by both players)
+    DiverSkeleton m_diverSkeletonMale{};
+    DiverSkeleton m_diverSkeletonFemale{};
+
+    // Players (index 0 = P1, index 1 = P2 when m_playerCount == 2)
+    std::array<PlayerState, MAX_PLAYERS> m_players{};
+    int m_playerCount = 1;
 
     std::array<QVector3D, MAX_LURE_LIGHTS> m_lurePositions{};
     int m_lureCount = 0;
@@ -270,12 +330,10 @@ private:
     int m_sprayCursor = 0;
     std::vector<SprayGpuVertex> m_sprayGpuVerts;
 
-    // Diver regulator breathing bubbles (emitted in sync with DiverAnimator::isExhaling())
+    // Shared diver regulator breathing bubbles (visible to both players)
     std::array<DiverBubble, MAX_DIVER_BUBBLES> m_diverBubbles{};
     int m_diverBubbleCursor = 0;
     std::vector<Particle> m_diverBubbleParticles;
-    float m_diverBubbleAccum = 0.0f;
-    bool m_wasDiverExhaling = false;
 
     // Autonomous humpback whale state & multi-sphere collider hull
     std::mt19937 m_rng;
@@ -302,37 +360,13 @@ private:
     float m_whaleSurfaceTimer = 0.0f;
     float m_whaleSurfaceBlend = 0.0f;
 
-    // Player body, third-person avatar, procedural scuba divers, headlight & camera rig
-    CameraMode m_cameraMode = CameraMode::FirstPerson;
-    ThirdPersonView m_thirdPersonView = ThirdPersonView::Rear;
-    float m_camOrbitYaw = 0.0f;
-    float m_camDistMult = 1.0f;
-    float m_camLiftY    = 0.44f;
-    float m_camSideOff  = 0.0f;
-
-    FaunaAgent m_playerAvatar{};
-    DiverSkeleton m_diverSkeletonMale{};
-    DiverSkeleton m_diverSkeletonFemale{};
-    DiverAnimator m_diverAnimator;
-    float m_diverYawRate = 0.0f;
-
-    bool m_headlightEnabled = true;
-    QVector3D m_headlightPos{0.0f, -6.0f, 20.0f};
-    QVector3D m_headlightDir{0.0f, 0.0f, -1.0f};
-
-    QVector3D m_playerPos{0.0f, -6.0f, 20.0f};
-    QVector3D m_playerVel{0.0f, 0.0f, 0.0f};
-    QVector3D m_camPos{0.0f, -6.0f, 20.0f};
-    float m_camArmDist = 0.0f;
-    float m_yaw = 0.0f;
-    float m_pitch = 0.06f;
-
     // Shoreline crab runtime AI states (1:1 with m_world.crabAgents)
     std::vector<CrabRuntimeState> m_crabStates;
 
     // Reusable scratch buffer for fish spatial hash (zero per-frame allocations)
     std::vector<int> m_fishHashNext;
 
+    // Photo mode (detached free camera based on P1)
     bool      m_photoModeActive   = false;
     QVector3D m_savedPhotoCamPos;
     float     m_savedPhotoYaw     = 0.0f;

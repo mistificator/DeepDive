@@ -1761,4 +1761,197 @@ void main() {
 }
 )";
 
+// ============================================================================
+// MULTIPLAYER PARTNER AURA (3RD-PERSON SHIMMER SHELL & 1ST-PERSON MIST WISP)
+// ============================================================================
+
+inline const char* AuraShellFrag = R"(#version 330 core
+in vec3 vWorldPos;
+in vec3 vNormal;
+
+uniform sampler2D uRockTex;
+uniform vec3 uCamPos;
+uniform vec3 uAuraColor;
+uniform vec3 uAuraShimmerColor;
+uniform float uTime;
+uniform float uFogScale;
+uniform int uCamAboveWater;
+
+out vec4 FragColor;
+
+void main() {
+    vec3 N = (length(vNormal) > 0.0001) ? normalize(vNormal) : vec3(0.0, 1.0, 0.0);
+    if (!gl_FrontFacing) N = -N;
+
+    vec3 toCam = uCamPos - vWorldPos;
+    float dist = length(toCam);
+    vec3 V = (dist > 0.0001) ? (toCam / dist) : vec3(0.0, 0.0, 1.0);
+
+    float ndv = clamp(dot(N, V), 0.0, 1.0);
+    float rim = pow(1.0 - ndv, 1.95);
+    float softRim = pow(1.0 - ndv, 1.15);
+
+    // Shimmering iridescent ripples running over the silhouette
+    float n1 = texture(uRockTex, vWorldPos.xz * 0.22 + vec2(uTime * 0.18, -uTime * 0.14)).a;
+    float n2 = texture(uRockTex, vWorldPos.xy * 0.36 + vec2(-uTime * 0.15, uTime * 0.24)).a;
+    float shimmerWave = 0.5 + 0.5 * sin(vWorldPos.y * 3.6 - uTime * 3.2 + (n1 + n2) * 5.2);
+    float shimmerBand = smoothstep(0.22, 0.86, n1 * 0.55 + n2 * 0.45);
+    float pulse = 0.84 + 0.16 * sin(uTime * 2.4 + vWorldPos.x * 0.5 + vWorldPos.z * 0.5);
+
+    vec3 col = mix(uAuraColor, uAuraShimmerColor, clamp(shimmerWave * 0.65 + shimmerBand * 0.35, 0.0, 1.0));
+    col += vec3(0.28, 0.38, 0.42) * pow(rim, 2.5) * shimmerBand * 0.65;
+
+    // Gentle transparent silhouette up close, stronger beacon visibility at long underwater distances
+    float farBoost = smoothstep(14.0, 110.0, dist);
+    float bodyFill = mix(0.04, 0.34, farBoost);
+    float alpha = (bodyFill + rim * mix(0.72, 1.05, farBoost) + softRim * 0.18 * shimmerBand) * pulse;
+
+    // Weakened underwater fog attenuation so partners remain visible from afar across the caldera
+    float vis = (uCamAboveWater == 1)
+                    ? exp(-dist * 0.00085)
+                    : exp(-dist * 0.0022 * uFogScale);
+
+    float hdrGain = mix(1.05, 1.55, farBoost) * (0.85 + 0.35 * shimmerWave);
+    FragColor = vec4(clamp(col * hdrGain, 0.0, 4.5), clamp(alpha * vis, 0.0, 0.92));
+}
+)";
+
+inline const char* AuraWispVert = R"(#version 330 core
+layout(location = 0) in vec3 aPos; // Unit sphere [-1..+1]
+
+uniform mat4 uViewProj;
+uniform vec3 uCenter;
+uniform float uRadius;
+uniform vec3 uVelAxis;
+uniform float uStretch;
+
+out vec3 vWorldPos;
+
+void main() {
+    // Gently elongate the mist sphere along movement velocity for a subtle underwater wake
+    vec3 stretched = aPos + uVelAxis * (dot(aPos, uVelAxis) * uStretch);
+    vec3 worldPos = uCenter + stretched * uRadius;
+    vWorldPos = worldPos;
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+)";
+
+inline const char* AuraWispFrag = R"(#version 330 core
+in vec3 vWorldPos;
+
+uniform sampler2D uRockTex;
+uniform sampler2D uSceneDepthTex;
+uniform vec2 uInvResolution;
+uniform vec3 uCamPos;
+uniform vec3 uCenter;
+uniform float uRadius;
+uniform vec3 uVelAxis;
+uniform float uStretch;
+uniform vec3 uAuraColor;
+uniform vec3 uAuraShimmerColor;
+uniform float uTime;
+uniform float uFogScale;
+uniform float uFarPlane;
+uniform int uCamAboveWater;
+
+out vec4 FragColor;
+
+float linearizeDepth(float d) {
+    float zNear = 0.25;
+    float zFar  = max(uFarPlane, 10.0);
+    float z_n = 2.0 * clamp(d, 0.0, 1.0) - 1.0;
+    return (2.0 * zNear * zFar) / max(zFar + zNear - z_n * (zFar - zNear), 0.0001);
+}
+
+// Inverse-stretch world offset back into isotropic sphere space
+vec3 unstretchVec(vec3 v) {
+    float invFactor = 1.0 / (1.0 + max(uStretch, 0.0)) - 1.0;
+    return v + uVelAxis * (dot(v, uVelAxis) * invFactor);
+}
+
+void main() {
+    vec3 viewVec = vWorldPos - uCamPos;
+    float fragDist = length(viewVec);
+    if (fragDist < 0.001) discard;
+    vec3 D = viewVec / fragDist;
+
+    vec2 screenUV = clamp(gl_FragCoord.xy * uInvResolution, 0.001, 0.999);
+    float rawSceneDepth = texture(uSceneDepthTex, screenUV).r;
+    float tScene = 1e5;
+    if (rawSceneDepth < 0.9996) {
+        float fragLin  = linearizeDepth(gl_FragCoord.z);
+        float sceneLin = linearizeDepth(rawSceneDepth);
+        tScene = fragDist * (sceneLin / max(fragLin, 0.0001));
+    }
+
+    vec3 ro = unstretchVec(uCamPos - uCenter);
+    vec3 rd = unstretchVec(D);
+
+    float A = dot(rd, rd);
+    float B = dot(ro, rd);
+    float C = dot(ro, ro) - uRadius * uRadius;
+    float disc = B * B - A * C;
+    if (disc <= 0.0) discard;
+
+    float sq = sqrt(disc);
+    float t0 = max(0.0, (-B - sq) / max(A, 1e-6));
+    float t1 = min(tScene, (-B + sq) / max(A, 1e-6));
+    float segLen = t1 - t0;
+    if (segLen <= 0.005) discard;
+
+    const int STEPS = 8;
+    float dt = segLen / float(STEPS);
+    float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+
+    float c1 = cos(uTime * 0.55), s1 = sin(uTime * 0.55);
+    float c2 = cos(-uTime * 0.42), s2 = sin(-uTime * 0.42);
+    mat2 rot1 = mat2(c1, -s1, s1, c1);
+    mat2 rot2 = mat2(c2, -s2, s2, c2);
+
+    vec3 accumCol = vec3(0.0);
+    float accumDens = 0.0;
+
+    for (int i = 0; i < STEPS; ++i) {
+        float t = t0 + (float(i) + ign) * dt;
+        vec3 localP = ro + rd * t;
+        float rNorm = clamp(length(localP) / max(uRadius, 0.05), 0.0, 1.0);
+        float falloff = 1.0 - rNorm * rNorm;
+
+        vec2 pXZ1 = rot1 * localP.xz;
+        vec2 pXY2 = rot2 * localP.xy;
+        float n1 = texture(uRockTex, pXZ1 * 0.32 + vec2(uTime * 0.14, localP.y * 0.25 - uTime * 0.18)).a;
+        float n2 = texture(uRockTex, pXY2 * 0.48 + vec2(-uTime * 0.16, localP.z * 0.28 + uTime * 0.12)).a;
+        float swirl = n1 * 0.56 + n2 * 0.44;
+
+        // Luminous wisp core surrounded by swirling translucent mist tendrils
+        float coreGlow = exp(-rNorm * rNorm * 5.2) * (0.72 + 0.42 * swirl);
+        float mistBody = falloff * falloff * smoothstep(0.18, 0.84, swirl + falloff * 0.24);
+        float stepD = (coreGlow * 0.92 + mistBody * 1.15) * (dt / max(uRadius, 0.25));
+
+        float shimmer = 0.5 + 0.5 * sin(localP.y * 3.0 - uTime * 2.8 + swirl * 6.0);
+        vec3 sampleCol = mix(uAuraColor, uAuraShimmerColor, clamp(shimmer * 0.65 + (1.0 - rNorm) * 0.35, 0.0, 1.0));
+        sampleCol += vec3(0.40, 0.48, 0.52) * coreGlow * 0.55;
+
+        accumCol  += sampleCol * stepD;
+        accumDens += stepD;
+    }
+
+    if (accumDens < 0.002) discard;
+
+    float centerDist = length(uCenter - uCamPos);
+    float nearFade = smoothstep(0.25, 1.35, centerDist);
+    float farBoost = smoothstep(16.0, 115.0, centerDist);
+    float vis = (uCamAboveWater == 1)
+                    ? exp(-centerDist * 0.00085)
+                    : exp(-centerDist * 0.0022 * uFogScale);
+
+    vec3 avgCol = accumCol / max(accumDens, 0.0001);
+    float alpha = (1.0 - exp(-accumDens * mix(1.35, 1.95, farBoost))) * nearFade * vis;
+    float pulse = 0.88 + 0.12 * sin(uTime * 2.6);
+    float hdrGain = mix(1.05, 1.55, farBoost) * pulse;
+
+    FragColor = vec4(clamp(avgCol * hdrGain, 0.0, 4.5), clamp(alpha * 0.90, 0.0, 0.92));
+}
+)";
+
 } // namespace Shaders

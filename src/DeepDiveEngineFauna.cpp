@@ -290,7 +290,7 @@ QVector3D DeepDiveEngine::pickWhaleOpenWaypoint(const QVector3D& nearAnchor, flo
     return bestPos;
 }
 
-void DeepDiveEngine::spawnWhalePass(bool nearPlayer) {
+void DeepDiveEngine::spawnWhalePass(bool nearPlayer, int playerIdx) {
     constexpr float BASE_WHALE_SCALE = 2.65f;
     std::uniform_real_distribution<float> sizeDist(1.0f, 2.0f);
     std::uniform_real_distribution<float> phaseDist(0.0f, TWO_PI);
@@ -340,8 +340,9 @@ void DeepDiveEngine::spawnWhalePass(bool nearPlayer) {
     };
 
     if (nearPlayer) {
-        const QVector3D camFwd(std::sin(m_yaw), 0.0f, -std::cos(m_yaw));
-        const QVector3D camRgt(std::cos(m_yaw), 0.0f,  std::sin(m_yaw));
+        const auto& p = playerState(playerIdx);
+        const QVector3D camFwd(std::sin(p.yaw), 0.0f, -std::cos(p.yaw));
+        const QVector3D camRgt(std::cos(p.yaw), 0.0f,  std::sin(p.yaw));
         const float sideSign = (sizeDist(m_rng) > 1.5f) ? 1.0f : -1.0f;
 
         const float fwdDists[4] = {36.0f + 3.0f * sc, 52.0f + 3.5f * sc, 72.0f + 4.0f * sc, 28.0f + 2.5f * sc};
@@ -351,8 +352,8 @@ void DeepDiveEngine::spawnWhalePass(bool nearPlayer) {
 
         for (float fd : fwdDists) {
             for (float so : sideOffs) {
-                const float cx = m_playerPos.x() + camFwd.x() * fd + camRgt.x() * so;
-                const float cz = m_playerPos.z() + camFwd.z() * fd + camRgt.z() * so;
+                const float cx = p.pos.x() + camFwd.x() * fd + camRgt.x() * so;
+                const float cz = p.pos.z() + camFwd.z() * fd + camRgt.z() * so;
                 for (float yr : yawRel) {
                     evalCandidate(cx, cz, wrapAngle(camHeading + yr), fd * 0.25f);
                 }
@@ -363,8 +364,8 @@ void DeepDiveEngine::spawnWhalePass(bool nearPlayer) {
             for (int i = 0; i < 24; ++i) {
                 const float ang = (TWO_PI * static_cast<float>(i)) / 24.0f;
                 const float rad = 45.0f + 4.0f * sc;
-                const float cx = m_playerPos.x() + std::cos(ang) * rad;
-                const float cz = m_playerPos.z() + std::sin(ang) * rad;
+                const float cx = p.pos.x() + std::cos(ang) * rad;
+                const float cz = p.pos.z() + std::sin(ang) * rad;
                 const float tangYaw = std::atan2(-std::sin(ang), std::cos(ang));
                 evalCandidate(cx, cz, tangYaw, 15.0f);
                 evalCandidate(cx, cz, wrapAngle(tangYaw + PI), 15.0f);
@@ -431,6 +432,14 @@ void DeepDiveEngine::updateWhaleNavigation(float dt, bool& whaleCalledOut) {
 
     const float triggerDist = halfLen * 1.35f + 16.0f;
     const float openDist    = halfLen * 1.80f + 22.0f;
+
+    auto minDistToPlayers = [&](const QVector3D& pt) -> float {
+        float bestSq = (pt - m_players[0].pos).lengthSquared();
+        for (int pi = 1; pi < m_playerCount; ++pi) {
+            bestSq = std::min(bestSq, (pt - m_players[pi].pos).lengthSquared());
+        }
+        return std::sqrt(bestSq);
+    };
 
     const float surfBlendRate = m_whaleSurfacing ? (dt * 0.65f) : (dt * 0.20f);
     m_whaleSurfaceBlend = ProcMath::clamp(
@@ -502,7 +511,7 @@ void DeepDiveEngine::updateWhaleNavigation(float dt, bool& whaleCalledOut) {
             m_whaleBlowTimer = 0.9f;
             std::uniform_real_distribution<float> durDist(12.0f, 18.0f);
             m_whaleSurfaceTimer = durDist(m_rng);
-            if ((m_whale.pos - m_playerPos).length() < 360.0f) {
+            if (minDistToPlayers(m_whale.pos) < 360.0f) {
                 whaleCalledOut = true;
             }
         }
@@ -709,7 +718,7 @@ void DeepDiveEngine::updateWhaleNavigation(float dt, bool& whaleCalledOut) {
     m_whaleSongTimer -= dt;
     if (m_whaleSongTimer <= 0.0f) {
         m_whaleSongTimer = 24.0f + std::fmod(m_time * 3.7f, 14.0f);
-        if ((m_whale.pos - m_playerPos).length() < 340.0f) {
+        if (minDistToPlayers(m_whale.pos) < 340.0f) {
             whaleCalledOut = true;
         }
     }
@@ -720,10 +729,6 @@ void DeepDiveEngine::updateWhaleNavigation(float dt, bool& whaleCalledOut) {
 // ============================================================================
 
 void DeepDiveEngine::updateFaunaAgents(float dt) {
-    const bool playerIsSmallFish = (m_cameraMode == CameraMode::ThirdPersonFish);
-    const bool playerIsSub       = (m_cameraMode == CameraMode::ThirdPersonBathyscaphe);
-    const float fishScatterR     = playerIsSub ? 9.5f : 7.0f;
-
     auto stepGroup = [&](std::vector<FaunaAgent>& agents,
                          bool isMantaGroup,
                          float lookAhead, float avoidMargin,
@@ -758,13 +763,19 @@ void DeepDiveEngine::updateFaunaAgents(float dt) {
             const float targetY = a.preferredDepth + std::sin(m_time * 0.9f + a.phase) * verticalAmp;
             steer.setY(steer.y() + (targetY - a.pos.y()) * 1.3f);
 
-            // Reef fish scatter from diver, manta, or bathyscaphe, but school calmly beside another small fish
-            if (fleePlayer && !playerIsSmallFish && !m_isAirborne) {
-                const QVector3D fromPlayer = a.pos - m_playerPos;
-                const float dSq = fromPlayer.lengthSquared();
-                if (dSq < fishScatterR * fishScatterR && dSq > 1e-4f) {
-                    const float d = std::sqrt(dSq);
-                    steer += (fromPlayer / d) * ((fishScatterR - d) * (playerIsSub ? 4.4f : 3.8f));
+            // Reef fish scatter from any non-fish underwater player (diver, manta, bathyscaphe, 1st-person)
+            if (fleePlayer) {
+                for (int pi = 0; pi < m_playerCount; ++pi) {
+                    const auto& p = m_players[pi];
+                    if (p.cameraMode == CameraMode::ThirdPersonFish || p.isAirborne) continue;
+                    const bool isSub = (p.cameraMode == CameraMode::ThirdPersonBathyscaphe);
+                    const float fishScatterR = isSub ? 9.5f : 7.0f;
+                    const QVector3D fromPlayer = a.pos - p.pos;
+                    const float dSq = fromPlayer.lengthSquared();
+                    if (dSq < fishScatterR * fishScatterR && dSq > 1e-4f) {
+                        const float d = std::sqrt(dSq);
+                        steer += (fromPlayer / d) * ((fishScatterR - d) * (isSub ? 4.4f : 3.8f));
+                    }
                 }
             }
 
@@ -788,10 +799,13 @@ void DeepDiveEngine::updateFaunaAgents(float dt) {
                     }
                 }
 
-                // Mantas also smoothly steer around the underwater player / diver / bathyscaphe
-                if (!m_isAirborne) {
-                    const QVector3D fromPlayer = a.pos - m_playerPos;
-                    const float pAvoidR = rA + playerCollisionRadius() + (playerIsSub ? 6.0f : 4.5f);
+                // Mantas also smoothly steer around every underwater player
+                for (int pi = 0; pi < m_playerCount; ++pi) {
+                    const auto& p = m_players[pi];
+                    if (p.isAirborne) continue;
+                    const bool isSub = (p.cameraMode == CameraMode::ThirdPersonBathyscaphe);
+                    const QVector3D fromPlayer = a.pos - p.pos;
+                    const float pAvoidR = rA + playerCollisionRadius(pi) + (isSub ? 6.0f : 4.5f);
                     const float pDistSq = fromPlayer.lengthSquared();
                     if (pDistSq < pAvoidR * pAvoidR && pDistSq > 1e-4f) {
                         const float d = std::sqrt(pDistSq);
@@ -879,7 +893,11 @@ void DeepDiveEngine::refreshLureLights() {
     lures.reserve(m_world.anglerAgents.size());
     for (const auto& a : m_world.anglerAgents) {
         const QVector3D lurePos = computeAnglerLureWorldPos(a);
-        lures.emplace_back((lurePos - m_camPos).lengthSquared(), lurePos);
+        float minDistSq = (lurePos - m_players[0].camPos).lengthSquared();
+        for (int pi = 1; pi < m_playerCount; ++pi) {
+            minDistSq = std::min(minDistSq, (lurePos - m_players[pi].camPos).lengthSquared());
+        }
+        lures.emplace_back(minDistSq, lurePos);
     }
     if (lures.size() > static_cast<size_t>(MAX_LURE_LIGHTS)) {
         std::partial_sort(lures.begin(), lures.begin() + MAX_LURE_LIGHTS, lures.end(),
@@ -903,8 +921,19 @@ void DeepDiveEngine::updateAnglerAgents(float dt) {
         if (fwd.lengthSquared() > 1e-4f) fwd.normalize();
         else fwd = QVector3D(0.0f, 0.0f, 1.0f);
 
-        const QVector3D toPlayer = m_playerPos - a.pos;
-        const float distToPlayer = toPlayer.length();
+        // Track whichever active player is closest to this abyssal pit
+        QVector3D nearestPlayerPos = m_players[0].pos;
+        float bestDistSq = (nearestPlayerPos - a.pos).lengthSquared();
+        for (int pi = 1; pi < m_playerCount; ++pi) {
+            const float dSq = (m_players[pi].pos - a.pos).lengthSquared();
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearestPlayerPos = m_players[pi].pos;
+            }
+        }
+
+        const QVector3D toPlayer = nearestPlayerPos - a.pos;
+        const float distToPlayer = std::sqrt(bestDistSq);
         const QVector3D toHome = a.homeCenter - a.pos;
         const QVector3D horizToHome(toHome.x(), 0.0f, toHome.z());
         const float homeDist = horizToHome.length();
@@ -942,7 +971,7 @@ void DeepDiveEngine::updateAnglerAgents(float dt) {
                 steer += radial * (excess * 14.0f + 3.0f);
             }
 
-            const float hoverY = ProcMath::clamp(m_playerPos.y() - 0.8f, floorY + 4.4f, maxPitY);
+            const float hoverY = ProcMath::clamp(nearestPlayerPos.y() - 0.8f, floorY + 4.4f, maxPitY);
             steer.setY(steer.y() + (hoverY - a.pos.y()) * 0.85f);
         } else {
             if (homeDist > 0.5f) {
@@ -1163,12 +1192,24 @@ void DeepDiveEngine::updateCrabAgents(float dt) {
         auto& c  = crabs[i];
         auto& st = m_crabStates[i];
 
-        const float dCam2 = (c.pos - m_camPos).lengthSquared();
-        const float dPlr2 = (c.pos - m_playerPos).lengthSquared();
-        if (dCam2 > ACTIVE_DIST2 && dPlr2 > ACTIVE_DIST2) continue;
+        bool nearAnyPlayer = false;
+        QVector3D nearestPlayerPos = m_players[0].pos;
+        float distPlayerSq = (nearestPlayerPos - c.pos).lengthSquared();
 
-        const QVector3D toPlayer = m_playerPos - c.pos;
-        const float distPlayerSq = toPlayer.lengthSquared();
+        for (int pi = 0; pi < m_playerCount; ++pi) {
+            const float dCam2 = (c.pos - m_players[pi].camPos).lengthSquared();
+            const float dPlr2 = (c.pos - m_players[pi].pos).lengthSquared();
+            if (dCam2 <= ACTIVE_DIST2 || dPlr2 <= ACTIVE_DIST2) {
+                nearAnyPlayer = true;
+            }
+            if (dPlr2 < distPlayerSq) {
+                distPlayerSq = dPlr2;
+                nearestPlayerPos = m_players[pi].pos;
+            }
+        }
+        if (!nearAnyPlayer) continue;
+
+        const QVector3D toPlayer = nearestPlayerPos - c.pos;
         const bool threatNear    = (distPlayerSq < 8.5f * 8.5f);
         const bool threatCleared = (distPlayerSq > 11.5f * 11.5f);
 
@@ -1306,19 +1347,11 @@ void DeepDiveEngine::updateCrabAgents(float dt) {
     }
 }
 
-void DeepDiveEngine::resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed) {
+void DeepDiveEngine::resolveFaunaAndPlayerCollisions(
+    std::array<float, MAX_PLAYERS>& maxPlayerImpactSpeeds) {
     auto& fishes  = m_world.fishAgents;
     auto& mantas  = m_world.mantaAgents;
     auto& anglers = m_world.anglerAgents;
-
-    const float pRadius = playerCollisionRadius();
-    const float pInvMass = (m_cameraMode == CameraMode::ThirdPersonFish)
-                               ? 1.0f
-                               : (m_cameraMode == CameraMode::ThirdPersonBathyscaphe
-                                      ? 0.12f
-                                      : (m_cameraMode == CameraMode::ThirdPersonManta
-                                             ? 0.22f
-                                             : (isDiverCameraMode() ? 0.38f : 0.35f)));
 
     // Helper: resolve any dynamic sphere against the 7-sphere whale hull (infinite whale mass)
     auto resolveAgainstWhale = [&](QVector3D& pos, QVector3D& vel, float r, float* impactOut) -> bool {
@@ -1462,57 +1495,90 @@ void DeepDiveEngine::resolveFaunaAndPlayerCollisions(float& maxPlayerImpactSpeed
         }
     }
 
-    // 5. Player <-> Whale (2 passes so player never clips inside the moving whale)
-    bool playerHitFauna = false;
-    for (int pass = 0; pass < 2; ++pass) {
-        if (resolveAgainstWhale(m_playerPos, m_playerVel, pRadius, &maxPlayerImpactSpeed)) {
-            playerHitFauna = true;
+    auto playerInvMass = [&](int pi) -> float {
+        const CameraMode mode = m_players[pi].cameraMode;
+        if (mode == CameraMode::ThirdPersonFish)        return 1.0f;
+        if (mode == CameraMode::ThirdPersonBathyscaphe) return 0.12f;
+        if (mode == CameraMode::ThirdPersonManta)       return 0.22f;
+        if (isDiverCameraMode(pi))                      return 0.38f;
+        return 0.35f;
+    };
+
+    std::array<bool, MAX_PLAYERS> playerHitDynamic{};
+
+    // 5. Player 1 <-> Player 2 soft body separation in local multiplayer
+    if (m_playerCount > 1) {
+        float pairImpact = 0.0f;
+        if (resolveSpherePair(m_players[0].pos, m_players[0].vel, playerCollisionRadius(0), playerInvMass(0),
+                              m_players[1].pos, m_players[1].vel, playerCollisionRadius(1), playerInvMass(1),
+                              1.0f, 1.06f, &pairImpact)) {
+            playerHitDynamic[0] = true;
+            playerHitDynamic[1] = true;
+            maxPlayerImpactSpeeds[0] = std::max(maxPlayerImpactSpeeds[0], pairImpact);
+            maxPlayerImpactSpeeds[1] = std::max(maxPlayerImpactSpeeds[1], pairImpact);
         }
     }
 
-    // 6. Player <-> Mantas
-    for (auto& m : mantas) {
-        const float yAniso = (m_cameraMode == CameraMode::ThirdPersonManta) ? 1.55f : 1.25f;
-        if (resolveSpherePair(m_playerPos, m_playerVel, pRadius, pInvMass,
-                              m.pos, m.vel, effectiveMantaRadius(m), 0.25f,
-                              yAniso, 1.08f, &maxPlayerImpactSpeed)) {
-            playerHitFauna = true;
-            m_world.collision.resolveSphereCollision(m.pos, &m.vel, m.boundingRadius, 2.4f, 4.0f);
-        }
-    }
+    // 6. Per-player collisions against Whale, Mantas, Anglers & Fish
+    for (int pi = 0; pi < m_playerCount; ++pi) {
+        auto& p = m_players[pi];
+        const float pRadius  = playerCollisionRadius(pi);
+        const float pInvMass = playerInvMass(pi);
+        float& maxImpact     = maxPlayerImpactSpeeds[pi];
 
-    // 7. Player <-> Anglers
-    for (auto& ang : anglers) {
-        if (resolveSpherePair(m_playerPos, m_playerVel, pRadius, pInvMass,
-                              ang.pos, ang.vel, effectiveAnglerRadius(ang), 0.30f,
-                              1.0f, 1.08f, &maxPlayerImpactSpeed)) {
-            playerHitFauna = true;
-            m_world.collision.resolveSphereCollision(ang.pos, &ang.vel, ang.boundingRadius, 1.8f, 14.0f);
-        }
-    }
-
-    // 8. Player <-> Fish
-    const float fishInvMass = 1.0f;
-    const float playerVsFishInvMass = (m_cameraMode == CameraMode::ThirdPersonFish)
-                                          ? 0.65f
-                                          : (m_cameraMode == CameraMode::ThirdPersonBathyscaphe
-                                                 ? 0.02f
-                                                 : (isDiverCameraMode() ? 0.05f : 0.08f));
-    for (auto& f : fishes) {
-        if (resolveSpherePair(m_playerPos, m_playerVel, pRadius, playerVsFishInvMass,
-                              f.pos, f.vel, effectiveFishRadius(f), fishInvMass,
-                              1.0f, 1.06f)) {
-            if (m_cameraMode == CameraMode::ThirdPersonFish) {
-                playerHitFauna = true;
+        // Player <-> Whale (2 passes so player never clips inside the moving whale)
+        for (int pass = 0; pass < 2; ++pass) {
+            if (resolveAgainstWhale(p.pos, p.vel, pRadius, &maxImpact)) {
+                playerHitDynamic[pi] = true;
             }
-            m_world.collision.resolveSphereCollision(f.pos, &f.vel, f.boundingRadius, 1.1f, 2.5f);
+        }
+
+        // Player <-> Mantas
+        for (auto& m : mantas) {
+            const float yAniso = (p.cameraMode == CameraMode::ThirdPersonManta) ? 1.55f : 1.25f;
+            if (resolveSpherePair(p.pos, p.vel, pRadius, pInvMass,
+                                  m.pos, m.vel, effectiveMantaRadius(m), 0.25f,
+                                  yAniso, 1.08f, &maxImpact)) {
+                playerHitDynamic[pi] = true;
+                m_world.collision.resolveSphereCollision(m.pos, &m.vel, m.boundingRadius, 2.4f, 4.0f);
+            }
+        }
+
+        // Player <-> Anglers
+        for (auto& ang : anglers) {
+            if (resolveSpherePair(p.pos, p.vel, pRadius, pInvMass,
+                                  ang.pos, ang.vel, effectiveAnglerRadius(ang), 0.30f,
+                                  1.0f, 1.08f, &maxImpact)) {
+                playerHitDynamic[pi] = true;
+                m_world.collision.resolveSphereCollision(ang.pos, &ang.vel, ang.boundingRadius, 1.8f, 14.0f);
+            }
+        }
+
+        // Player <-> Fish
+        const float fishInvMass = 1.0f;
+        const float playerVsFishInvMass = (p.cameraMode == CameraMode::ThirdPersonFish)
+                                              ? 0.65f
+                                              : (p.cameraMode == CameraMode::ThirdPersonBathyscaphe
+                                                     ? 0.02f
+                                                     : (isDiverCameraMode(pi) ? 0.05f : 0.08f));
+        for (auto& f : fishes) {
+            if (resolveSpherePair(p.pos, p.vel, pRadius, playerVsFishInvMass,
+                                  f.pos, f.vel, effectiveFishRadius(f), fishInvMass,
+                                  1.0f, 1.06f)) {
+                if (p.cameraMode == CameraMode::ThirdPersonFish) {
+                    playerHitDynamic[pi] = true;
+                }
+                m_world.collision.resolveSphereCollision(f.pos, &f.vel, f.boundingRadius, 1.1f, 2.5f);
+            }
         }
     }
 
-    // Re-clamp full multi-sphere player hull against terrain, boulders & crag OBBs if pushed by fauna
-    if (playerHitFauna) {
-        m_playerColliding = true;
-        resolvePlayerEnvironmentCollision(
-            m_isAirborne ? AIRBORNE_SURFACE_MARGIN : playerSurfaceMargin());
+    // Re-clamp full multi-sphere player hulls against terrain, boulders & crag OBBs if pushed
+    for (int pi = 0; pi < m_playerCount; ++pi) {
+        if (playerHitDynamic[pi]) {
+            m_players[pi].colliding = true;
+            resolvePlayerEnvironmentCollision(
+                pi, m_players[pi].isAirborne ? AIRBORNE_SURFACE_MARGIN : playerSurfaceMargin(pi));
+        }
     }
 }

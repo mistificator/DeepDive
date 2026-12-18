@@ -41,6 +41,16 @@ inline uint8_t updateBinaryLod(uint8_t currentLod, float dist, float threshold, 
     return currentLod;
 }
 
+inline float wrapParticleCoord(float val, float center, float span, float halfSpan) {
+    float d = val - center;
+    if (d > halfSpan || d < -halfSpan) {
+        d = std::fmod(d + halfSpan, span);
+        if (d < 0.0f) d += span;
+        return center + d - halfSpan;
+    }
+    return val;
+}
+
 inline bool isTessellatedPropArchetype(int archetype) {
     switch (archetype) {
     case PROP_BOULDER_CHUNK:
@@ -276,13 +286,16 @@ void DeepDiveRender::deletePropLodBuffers(PropLodBuffers& buf) {
 }
 
 void DeepDiveRender::uploadWorld(const WorldData& world) {
-    m_chunkLodStates.assign(world.chunks.size(), ChunkLodState{});
-    m_fishLodState.assign(world.fishAgents.size(), 0);
-    m_mantaLodState.assign(world.mantaAgents.size(), 0);
-    m_anglerLodState.assign(world.anglerAgents.size(), 0);
-    m_seagullLodState.assign(world.seagullAgents.size(), 0);
-    m_crabLodState.assign(world.crabAgents.size(), 0);
-    m_whaleLodState = 0;
+    for (int v = 0; v < MAX_VIEWS; ++v) {
+        auto& vs = m_viewStates[v];
+        vs.chunkLodStates.assign(world.chunks.size(), ChunkLodState{});
+        vs.fishLodState.assign(world.fishAgents.size(), 0);
+        vs.mantaLodState.assign(world.mantaAgents.size(), 0);
+        vs.anglerLodState.assign(world.anglerAgents.size(), 0);
+        vs.seagullLodState.assign(world.seagullAgents.size(), 0);
+        vs.crabLodState.assign(world.crabAgents.size(), 0);
+        vs.whaleLodState = 0;
+    }
 
     auto setupEnvVAO = [&](GLuint vao, GLuint vbo, GLuint ebo,
                            const std::vector<EnvVertex>& verts,
@@ -322,10 +335,10 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
         m_visPropsLod1[a].reserve(4096);
     }
 
-    // Reserve +1 slot in fish & manta LOD0 buffers for the third-person player avatar
-    setupFaunaLodBuffers(m_fishLod0,        world.fishLod0Verts,        world.fishLod0Inds,        world.fishAgents.size() + 1);
+    // Reserve +MAX_VIEWS slots in fish, manta & bathyscaphe buffers for both players' avatars
+    setupFaunaLodBuffers(m_fishLod0,        world.fishLod0Verts,        world.fishLod0Inds,        world.fishAgents.size() + MAX_VIEWS);
     setupFaunaLodBuffers(m_fishLod1,        world.fishLod1Verts,        world.fishLod1Inds,        world.fishAgents.size());
-    setupFaunaLodBuffers(m_mantaLod0,       world.mantaLod0Verts,       world.mantaLod0Inds,       world.mantaAgents.size() + 1);
+    setupFaunaLodBuffers(m_mantaLod0,       world.mantaLod0Verts,       world.mantaLod0Inds,       world.mantaAgents.size() + MAX_VIEWS);
     setupFaunaLodBuffers(m_mantaLod1,       world.mantaLod1Verts,       world.mantaLod1Inds,       world.mantaAgents.size());
     setupFaunaLodBuffers(m_whaleLod0,       world.whaleLod0Verts,       world.whaleLod0Inds,       1);
     setupFaunaLodBuffers(m_whaleLod1,       world.whaleLod1Verts,       world.whaleLod1Inds,       1);
@@ -333,14 +346,14 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
     setupFaunaLodBuffers(m_anglerLod1,      world.anglerLod1Verts,      world.anglerLod1Inds,      world.anglerAgents.size());
     setupFaunaLodBuffers(m_seagullLod0,     world.seagullLod0Verts,     world.seagullLod0Inds,     world.seagullAgents.size());
     setupFaunaLodBuffers(m_seagullLod1,     world.seagullLod1Verts,     world.seagullLod1Inds,     world.seagullAgents.size());
-    setupFaunaLodBuffers(m_bathyscapheLod0, world.bathyscapheLod0Verts, world.bathyscapheLod0Inds, 1);
-    setupFaunaLodBuffers(m_bathyscapheLod1, world.bathyscapheLod1Verts, world.bathyscapheLod1Inds, 1);
+    setupFaunaLodBuffers(m_bathyscapheLod0, world.bathyscapheLod0Verts, world.bathyscapheLod0Inds, MAX_VIEWS);
+    setupFaunaLodBuffers(m_bathyscapheLod1, world.bathyscapheLod1Verts, world.bathyscapheLod1Inds, MAX_VIEWS);
     setupFaunaLodBuffers(m_crabLod0,        world.crabLod0Verts,        world.crabLod0Inds,        world.crabAgents.size());
     setupFaunaLodBuffers(m_crabLod1,        world.crabLod1Verts,        world.crabLod1Inds,        world.crabAgents.size());
 
-    m_visFishLod0.reserve(world.fishAgents.size() + 1);
+    m_visFishLod0.reserve(world.fishAgents.size() + MAX_VIEWS);
     m_visFishLod1.reserve(world.fishAgents.size());
-    m_visMantaLod0.reserve(world.mantaAgents.size() + 1);
+    m_visMantaLod0.reserve(world.mantaAgents.size() + MAX_VIEWS);
     m_visMantaLod1.reserve(world.mantaAgents.size());
     m_visWhaleLod0.reserve(1);
     m_visWhaleLod1.reserve(1);
@@ -348,7 +361,7 @@ void DeepDiveRender::uploadWorld(const WorldData& world) {
     m_visAnglerLod1.reserve(world.anglerAgents.size());
     m_visSeagullLod0.reserve(world.seagullAgents.size());
     m_visSeagullLod1.reserve(world.seagullAgents.size());
-    m_visBathyscapheLod0.reserve(1);
+    m_visBathyscapheLod0.reserve(MAX_VIEWS);
     m_visCrabLod0.reserve(world.crabAgents.size());
     m_visCrabLod1.reserve(world.crabAgents.size());
 
@@ -442,7 +455,10 @@ void DeepDiveRender::toggleTessellation() {
 
 void DeepDiveRender::gatherAndUploadInstProps(const WorldData& world,
                                               const std::vector<std::pair<int, float>>& chunks,
+                                              int viewIdx,
                                               bool forShadow) {
+    auto& viewState = m_viewStates[std::clamp(viewIdx, 0, MAX_VIEWS - 1)];
+
     for (int a = 0; a < PROP_ARCHETYPE_COUNT; ++a) {
         m_visPropsLod0[a].clear();
         m_visPropsLod1[a].clear();
@@ -450,7 +466,7 @@ void DeepDiveRender::gatherAndUploadInstProps(const WorldData& world,
 
     for (const auto& [idx, d] : chunks) {
         const auto& chunk = world.chunks[idx];
-        ChunkLodState& st = m_chunkLodStates[idx];
+        ChunkLodState& st = viewState.chunkLodStates[idx];
 
         for (int a = 0; a < PROP_ARCHETYPE_COUNT; ++a) {
             const auto& src = chunk.propInstances[a];
@@ -513,9 +529,13 @@ void DeepDiveRender::drawInstPropBatches(bool forShadow, bool countTris, bool sk
     }
 }
 
-void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const FrustumPlanes& frustum) {
+void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine,
+                                        const FrustumPlanes& frustum,
+                                        int viewerIdx,
+                                        bool accumulateStats) {
+    auto& vs = m_viewStates[std::clamp(viewerIdx, 0, MAX_VIEWS - 1)];
     const WorldData& world = engine.world();
-    const QVector3D camPos = engine.cameraPosition();
+    const QVector3D camPos = engine.cameraPosition(viewerIdx);
     const FaunaAgent& whale = engine.whale();
 
     m_visFishLod0.clear();
@@ -532,7 +552,7 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
     m_visCrabLod0.clear();
     m_visCrabLod1.clear();
 
-    const bool camAboveWater = engine.isCameraAboveWater();
+    const bool camAboveWater = engine.isCameraAboveWater(viewerIdx);
 
     constexpr float FISH_LOD0_DIST    = 115.0f;
     constexpr float FISH_MAX_DIST     = 240.0f;
@@ -553,7 +573,7 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         if (dist > FISH_MAX_DIST) continue;
         if (!frustum.intersectsSphere(f.pos, f.boundingRadius * 1.4f)) continue;
 
-        uint8_t& st = m_fishLodState[i];
+        uint8_t& st = vs.fishLodState[i];
         st = updateBinaryLod(st, dist, FISH_LOD0_DIST, 6.0f);
         if (st == 0) m_visFishLod0.push_back(packFaunaInstance(f));
         else         m_visFishLod1.push_back(packFaunaInstance(f));
@@ -565,7 +585,7 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         if (dist > MANTA_MAX_DIST) continue;
         if (!frustum.intersectsSphere(m.pos, m.boundingRadius * 1.6f)) continue;
 
-        uint8_t& st = m_mantaLodState[i];
+        uint8_t& st = vs.mantaLodState[i];
         st = updateBinaryLod(st, dist, MANTA_LOD0_DIST, 8.0f);
         if (st == 0) m_visMantaLod0.push_back(packFaunaInstance(m));
         else         m_visMantaLod1.push_back(packFaunaInstance(m));
@@ -574,9 +594,9 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
     {
         const float whaleDist = (whale.pos - camPos).length();
         if (whaleDist <= whaleMaxDist && frustum.intersectsSphere(whale.pos, whale.boundingRadius * 1.25f)) {
-            m_whaleLodState = updateBinaryLod(m_whaleLodState, whaleDist, WHALE_LOD0_DIST, 12.0f);
-            if (m_whaleLodState == 0) m_visWhaleLod0.push_back(packFaunaInstance(whale));
-            else                      m_visWhaleLod1.push_back(packFaunaInstance(whale));
+            vs.whaleLodState = updateBinaryLod(vs.whaleLodState, whaleDist, WHALE_LOD0_DIST, 12.0f);
+            if (vs.whaleLodState == 0) m_visWhaleLod0.push_back(packFaunaInstance(whale));
+            else                       m_visWhaleLod1.push_back(packFaunaInstance(whale));
         }
     }
 
@@ -586,7 +606,7 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         if (dist > ANGLER_MAX_DIST) continue;
         if (!frustum.intersectsSphere(a.pos, a.boundingRadius * 2.0f)) continue;
 
-        uint8_t& st = m_anglerLodState[i];
+        uint8_t& st = vs.anglerLodState[i];
         st = updateBinaryLod(st, dist, ANGLER_LOD0_DIST, 8.0f);
         if (st == 0) m_visAnglerLod0.push_back(packFaunaInstance(a));
         else         m_visAnglerLod1.push_back(packFaunaInstance(a));
@@ -598,7 +618,7 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         if (dist > seagullMaxDist) continue;
         if (!frustum.intersectsSphere(g.pos, g.boundingRadius * 1.8f)) continue;
 
-        uint8_t& st = m_seagullLodState[i];
+        uint8_t& st = vs.seagullLodState[i];
         st = updateBinaryLod(st, dist, SEAGULL_LOD0_DIST, 10.0f);
         if (st == 0) m_visSeagullLod0.push_back(packFaunaInstance(g));
         else         m_visSeagullLod1.push_back(packFaunaInstance(g));
@@ -610,23 +630,26 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
         if (dist > crabMaxDist) continue;
         if (!frustum.intersectsSphere(c.pos, c.boundingRadius * 2.2f)) continue;
 
-        uint8_t& st = m_crabLodState[i];
+        uint8_t& st = vs.crabLodState[i];
         st = updateBinaryLod(st, dist, CRAB_LOD0_DIST, 4.0f);
         if (st == 0) m_visCrabLod0.push_back(packFaunaInstance(c));
         else         m_visCrabLod1.push_back(packFaunaInstance(c));
     }
 
-    // Append third-person fauna/bathyscaphe avatar at full LOD0 (divers use dedicated skeletal pass)
-    if (engine.hasPlayerAvatar() && !engine.isDiverCameraMode()) {
-        const FaunaAgent& av = engine.playerAvatar();
-        if (frustum.intersectsSphere(av.pos, av.boundingRadius * 1.6f)) {
-            if (engine.cameraMode() == CameraMode::ThirdPersonFish) {
-                m_visFishLod0.push_back(packFaunaInstance(av));
-            } else if (engine.cameraMode() == CameraMode::ThirdPersonManta) {
-                m_visMantaLod0.push_back(packFaunaInstance(av));
-            } else if (engine.cameraMode() == CameraMode::ThirdPersonBathyscaphe) {
-                m_visBathyscapheLod0.push_back(packFaunaInstance(av));
-            }
+    // Append every active player's third-person fauna/bathyscaphe avatar at full LOD0
+    // (skeletal scuba divers are rendered in their dedicated skinned pass)
+    for (int pi = 0; pi < engine.playerCount(); ++pi) {
+        if (!engine.hasPlayerAvatar(pi) || engine.isDiverCameraMode(pi)) continue;
+        const FaunaAgent& av = engine.playerAvatar(pi);
+        if (!frustum.intersectsSphere(av.pos, av.boundingRadius * 1.6f)) continue;
+
+        const CameraMode mode = engine.cameraMode(pi);
+        if (mode == CameraMode::ThirdPersonFish) {
+            m_visFishLod0.push_back(packFaunaInstance(av));
+        } else if (mode == CameraMode::ThirdPersonManta) {
+            m_visMantaLod0.push_back(packFaunaInstance(av));
+        } else if (mode == CameraMode::ThirdPersonBathyscaphe) {
+            m_visBathyscapheLod0.push_back(packFaunaInstance(av));
         }
     }
 
@@ -652,37 +675,267 @@ void DeepDiveRender::cullAndUploadFauna(const DeepDiveEngine& engine, const Frus
     upload(m_crabLod0,        m_visCrabLod0);
     upload(m_crabLod1,        m_visCrabLod1);
 
-    m_stats.visibleFishLod0  = static_cast<int>(m_visFishLod0.size());
-    m_stats.visibleFishLod1  = static_cast<int>(m_visFishLod1.size());
-    m_stats.visibleMantaLod0 = static_cast<int>(m_visMantaLod0.size());
-    m_stats.visibleMantaLod1 = static_cast<int>(m_visMantaLod1.size());
-    m_stats.visibleAnglers   = static_cast<int>(m_visAnglerLod0.size() + m_visAnglerLod1.size());
-    m_stats.visibleSeagulls  = static_cast<int>(m_visSeagullLod0.size() + m_visSeagullLod1.size());
-    m_stats.visibleCrabs     = static_cast<int>(m_visCrabLod0.size() + m_visCrabLod1.size());
+    if (accumulateStats) {
+        m_stats.visibleFishLod0  += static_cast<int>(m_visFishLod0.size());
+        m_stats.visibleFishLod1  += static_cast<int>(m_visFishLod1.size());
+        m_stats.visibleMantaLod0 += static_cast<int>(m_visMantaLod0.size());
+        m_stats.visibleMantaLod1 += static_cast<int>(m_visMantaLod1.size());
+        m_stats.visibleAnglers   += static_cast<int>(m_visAnglerLod0.size() + m_visAnglerLod1.size());
+        m_stats.visibleSeagulls  += static_cast<int>(m_visSeagullLod0.size() + m_visSeagullLod1.size());
+        m_stats.visibleCrabs     += static_cast<int>(m_visCrabLod0.size() + m_visCrabLod1.size());
+    }
 }
 
 // ============================================================================
-// MAIN RENDER PIPELINE
+// MULTIPLAYER PARTNER AURA (VISIBLE ONLY TO THE OTHER PLAYER)
 // ============================================================================
 
-void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, GLuint targetFramebuffer) {
+void DeepDiveRender::renderPartnerAura(const DeepDiveEngine& engine,
+                                       int viewerIdx,
+                                       const QMatrix4x4& viewProj,
+                                       const FrustumPlanes& camFrustum,
+                                       int viewW, int viewH,
+                                       float zFar) {
+    if (!engine.isMultiplayer()) return;
+
+    const int otherIdx = 1 - viewerIdx;
+    const QVector3D camPos    = engine.cameraPosition(viewerIdx);
+    const QVector3D otherPos  = engine.playerPosition(otherIdx);
+    const float simTime       = engine.simulationTime();
+    const float fogScale      = engine.biomeVisuals().fogScale;
+    const int camAboveInt     = engine.isCameraAboveWater(viewerIdx) ? 1 : 0;
+    const CameraMode otherMode = engine.cameraMode(otherIdx);
+
+    // P1 (otherIdx == 0) has a shimmering blue aura (visible only to P2);
+    // P2 (otherIdx == 1) has a shimmering green aura (visible only to P1).
+    const QVector3D auraColor = engine.playerAuraColor(otherIdx);
+    const QVector3D auraShimmerColor = (otherIdx == 0)
+                                           ? QVector3D(0.32f, 0.92f, 1.00f)
+                                           : QVector3D(0.46f, 1.00f, 0.78f);
+
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_rockTex);
+
+    if (otherMode == CameraMode::FirstPerson) {
+        if (m_auraSphereVAO == 0 || m_auraSphereIndexCount == 0) return;
+
+        const float dist = (otherPos - camPos).length();
+        const float sphereRadius = 1.15f + std::clamp(dist * 0.0045f, 0.0f, 1.35f);
+
+        const QVector3D vel = engine.playerVelocity(otherIdx);
+        const float speed = vel.length();
+        const QVector3D velAxis = (speed > 0.25f) ? (vel / speed) : QVector3D(0.0f, 0.0f, 1.0f);
+        const float stretch = std::clamp(speed / 28.0f, 0.0f, 0.55f);
+
+        const float cullR = sphereRadius * (1.0f + stretch) * 1.15f;
+        if (!camFrustum.intersectsSphere(otherPos, cullR)) return;
+
+        glDisable(GL_DEPTH_TEST);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_FRONT);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, m_sceneDepthTex);
+
+        m_auraWispShader.bind();
+        m_auraWispShader.setUniformValue("uRockTex", 0);
+        m_auraWispShader.setUniformValue("uSceneDepthTex", 1);
+        m_auraWispShader.setUniformValue("uViewProj", viewProj);
+        m_auraWispShader.setUniformValue("uInvResolution", QVector2D(1.0f / viewW, 1.0f / viewH));
+        m_auraWispShader.setUniformValue("uCamPos", camPos);
+        m_auraWispShader.setUniformValue("uCenter", otherPos);
+        m_auraWispShader.setUniformValue("uRadius", sphereRadius);
+        m_auraWispShader.setUniformValue("uVelAxis", velAxis);
+        m_auraWispShader.setUniformValue("uStretch", stretch);
+        m_auraWispShader.setUniformValue("uAuraColor", auraColor);
+        m_auraWispShader.setUniformValue("uAuraShimmerColor", auraShimmerColor);
+        m_auraWispShader.setUniformValue("uTime", simTime);
+        m_auraWispShader.setUniformValue("uFogScale", fogScale);
+        m_auraWispShader.setUniformValue("uFarPlane", zFar);
+        m_auraWispShader.setUniformValue("uCamAboveWater", camAboveInt);
+
+        glBindVertexArray(m_auraSphereVAO);
+        glDrawElements(GL_TRIANGLES, m_auraSphereIndexCount, GL_UNSIGNED_INT, nullptr);
+        m_stats.drawnTriangles += static_cast<int>(m_auraSphereIndexCount / 3);
+
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        return;
+    }
+
+    // 3rd-person partner avatar: shimmering silhouette aura shell hugging the 3D model
+    const FaunaAgent& av = engine.playerAvatar(otherIdx);
+    const float cullR = std::max(av.boundingRadius * 2.2f, 3.0f);
+    if (!camFrustum.intersectsSphere(otherPos, cullR)) return;
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+
+    if (engine.isDiverCameraMode(otherIdx)) {
+        const DiverMeshBuffers& diverBuf =
+            (engine.activeDiverGender(otherIdx) == DiverGender::Female) ? m_diverFemaleBuf : m_diverMaleBuf;
+        if (diverBuf.vao != 0 && diverBuf.indexCount > 0) {
+            m_diverAuraShader.bind();
+            m_diverAuraShader.setUniformValue("uRockTex", 0);
+            m_diverAuraShader.setUniformValue("uViewProj", viewProj);
+            m_diverAuraShader.setUniformValue("uCamPos", camPos);
+            m_diverAuraShader.setUniformValue("uAuraExpand", 0.028f);
+            m_diverAuraShader.setUniformValue("uAuraColor", auraColor);
+            m_diverAuraShader.setUniformValue("uAuraShimmerColor", auraShimmerColor);
+            m_diverAuraShader.setUniformValue("uTime", simTime);
+            m_diverAuraShader.setUniformValue("uFogScale", fogScale);
+            m_diverAuraShader.setUniformValue("uCamAboveWater", camAboveInt);
+            m_diverAuraShader.setUniformValueArray("uBones", engine.diverSkinMatrices(otherIdx).data(), DIVER_MAX_BONES);
+
+            glBindVertexArray(diverBuf.vao);
+            glDrawElements(GL_TRIANGLES, diverBuf.indexCount, GL_UNSIGNED_INT, nullptr);
+            m_stats.drawnTriangles += static_cast<int>(diverBuf.indexCount / 3);
+        }
+    } else {
+        const FaunaLodBuffers* buf = nullptr;
+        float baseExpand = 0.035f;
+        if (otherMode == CameraMode::ThirdPersonFish) {
+            buf = &m_fishLod0;
+            baseExpand = 0.032f;
+        } else if (otherMode == CameraMode::ThirdPersonManta) {
+            buf = &m_mantaLod0;
+            baseExpand = 0.045f;
+        } else if (otherMode == CameraMode::ThirdPersonBathyscaphe) {
+            buf = &m_bathyscapheLod0;
+            baseExpand = 0.040f;
+        }
+
+        if (buf && buf->vao != 0 && buf->indexCount > 0) {
+            const FaunaGpuInstance inst = packFaunaInstance(av);
+            m_faunaAuraShader.bind();
+            m_faunaAuraShader.setUniformValue("uRockTex", 0);
+            m_faunaAuraShader.setUniformValue("uViewProj", viewProj);
+            m_faunaAuraShader.setUniformValue("uCamPos", camPos);
+            m_faunaAuraShader.setUniformValue("uTime", simTime);
+            m_faunaAuraShader.setUniformValue("uAuraExpand", baseExpand);
+            m_faunaAuraShader.setUniformValue("uInstPosScale", inst.posScale);
+            m_faunaAuraShader.setUniformValue("uInstRotPhase", inst.rotPhase);
+            m_faunaAuraShader.setUniformValue("uInstPitchTint", inst.pitchTint);
+            m_faunaAuraShader.setUniformValue("uAuraColor", auraColor);
+            m_faunaAuraShader.setUniformValue("uAuraShimmerColor", auraShimmerColor);
+            m_faunaAuraShader.setUniformValue("uFogScale", fogScale);
+            m_faunaAuraShader.setUniformValue("uCamAboveWater", camAboveInt);
+
+            glBindVertexArray(buf->vao);
+            glDrawElements(GL_TRIANGLES, buf->indexCount, GL_UNSIGNED_INT, nullptr);
+            m_stats.drawnTriangles += static_cast<int>(buf->indexCount / 3);
+        }
+    }
+
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+}
+
+// ============================================================================
+// MAIN RENDER ENTRYPOINT (SINGLE VIEW OR HORIZONTAL SPLIT-SCREEN)
+// ============================================================================
+
+void DeepDiveRender::render(const DeepDiveEngine& engine,
+                            int physW, int physH,
+                            GLuint targetFramebuffer,
+                            bool forceSingleView) {
     physW = std::max(64, physW);
     physH = std::max(64, physH);
-    resizePostProcessBuffers(physW, physH);
 
-    const WorldData& world       = engine.world();
-    const BiomeVisuals visuals   = engine.biomeVisuals();
-    const QVector3D camPos       = engine.cameraPosition();
-    const QVector3D camForward   = engine.cameraForward();
-    const FaunaAgent& whale      = engine.whale();
-    const float simTime          = engine.simulationTime();
-    const int lureCount          = engine.lureCount();
-    const auto& lurePositions    = engine.lurePositions();
-    const QVector3D headlightPos = engine.headlightPosition();
-    const QVector3D headlightDir = engine.headlightDirection();
-    const QVector3D headlightCol = engine.headlightColor();
-    const bool camAboveWater     = engine.isCameraAboveWater();
-    const int camAboveInt        = camAboveWater ? 1 : 0;
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+    float realAdaptDt = 0.016f;
+    if (m_lastAdaptTimeNs > 0) {
+        realAdaptDt = std::clamp(static_cast<float>(nowNs - m_lastAdaptTimeNs) * 1e-9f, 0.001f, 0.1f);
+    }
+    m_lastAdaptTimeNs = nowNs;
+
+    m_stats = {};
+    m_stats.totalChunks = static_cast<int>(engine.world().chunks.size());
+
+    const bool isSplitScreen = (!forceSingleView && engine.isMultiplayer());
+
+    if (!isSplitScreen) {
+        resizePostProcessBuffers(physW, physH);
+        renderView(engine, 0, physW, physH, 0, 0, physW, physH,
+                   targetFramebuffer, false, realAdaptDt);
+        return;
+    }
+
+    // Horizontal split-screen: P1 on top half, P2 on bottom half, crisp divider between
+    const int baseDivider = (physH >= 1400) ? 4 : 2;
+    const int halfH       = std::max(64, (physH - baseDivider) / 2);
+    const int topY        = physH - halfH;
+    const int dividerH    = std::max(0, topY - halfH);
+
+    resizePostProcessBuffers(physW, halfH);
+
+    // Top half: Player 1
+    renderView(engine, 0, physW, halfH, 0, topY, physW, halfH,
+               targetFramebuffer, true, realAdaptDt);
+
+    // Bottom half: Player 2
+    renderView(engine, 1, physW, halfH, 0, 0, physW, halfH,
+               targetFramebuffer, true, realAdaptDt);
+
+    // Horizontal split divider strip
+    if (dividerH > 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, halfH, physW, dividerH);
+        glClearColor(0.05f, 0.22f, 0.30f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDisable(GL_SCISSOR_TEST);
+    }
+}
+
+// ============================================================================
+// PER-PLAYER VIEW RENDER PIPELINE
+// ============================================================================
+
+void DeepDiveRender::renderView(const DeepDiveEngine& engine,
+                                int viewerIdx,
+                                int viewW, int viewH,
+                                int dstX, int dstY, int dstW, int dstH,
+                                GLuint targetFramebuffer,
+                                bool isSplitScreen,
+                                float realAdaptDt) {
+    auto& viewState = m_viewStates[std::clamp(viewerIdx, 0, MAX_VIEWS - 1)];
+
+    const WorldData& world     = engine.world();
+    const BiomeVisuals visuals = engine.biomeVisuals();
+    const QVector3D camPos     = engine.cameraPosition(viewerIdx);
+    const QVector3D camForward = engine.cameraForward(viewerIdx);
+    const FaunaAgent& whale    = engine.whale();
+    const float simTime        = engine.simulationTime();
+    const int lureCount        = engine.lureCount();
+    const auto& lurePositions  = engine.lurePositions();
+    const bool camAboveWater   = engine.isCameraAboveWater(viewerIdx);
+    const int camAboveInt      = camAboveWater ? 1 : 0;
+
+    // Prefer viewer's bathyscaphe headlight; otherwise show partner's active beam if present
+    int lightOwner = viewerIdx;
+    if (!engine.isHeadlightActive(viewerIdx) && engine.isMultiplayer()) {
+        const int otherIdx = 1 - viewerIdx;
+        if (engine.isHeadlightActive(otherIdx)) {
+            lightOwner = otherIdx;
+        }
+    }
+    const QVector3D headlightPos = engine.headlightPosition(lightOwner);
+    const QVector3D headlightDir = engine.headlightDirection(lightOwner);
+    const QVector3D headlightCol = engine.headlightColor(lightOwner);
 
     const bool useTess = (m_tessSupported && m_tessEnabled && m_gl4 != nullptr);
     const float maxTessF = static_cast<float>(std::max(1, m_maxTessLevel));
@@ -692,8 +945,9 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     const float zFar = camAboveWater ? ABOVE_WATER_FAR_PLANE : UNDERWATER_FAR_PLANE;
 
     QMatrix4x4 proj;
-    const float aspect = static_cast<float>(physW) / static_cast<float>(physH);
-    const float fovY = std::clamp(65.0f + engine.dynamicFovOffset(), 52.0f, 78.0f);
+    const float aspect  = static_cast<float>(viewW) / static_cast<float>(viewH);
+    const float baseFov = isSplitScreen ? 54.0f : 65.0f;
+    const float fovY    = std::clamp(baseFov + engine.dynamicFovOffset(viewerIdx), 44.0f, 78.0f);
     proj.perspective(fovY, aspect, 0.25f, zFar);
 
     QMatrix4x4 view;
@@ -733,9 +987,6 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             m_stats.drawnTriangles += static_cast<int>(buf.indexCount / 3);
         }
     };
-
-    const DiverMeshBuffers& activeDiverBuf =
-        (engine.activeDiverGender() == DiverGender::Female) ? m_diverFemaleBuf : m_diverMaleBuf;
 
     // ========================================================================
     // PASS 0: Directional Shadow Map (kept non-tessellated for speed)
@@ -796,13 +1047,13 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             drawPropRange(world.chunks[idx].shipwreckRange, false);
         }
 
-        gatherAndUploadInstProps(world, shadowChunks, true);
+        gatherAndUploadInstProps(world, shadowChunks, viewerIdx, true);
         m_shadowInstPropShader.bind();
         m_shadowInstPropShader.setUniformValue("uLightSpaceMatrix", lightSpaceMatrix);
         m_shadowInstPropShader.setUniformValue("uTime", simTime);
         drawInstPropBatches(true, false);
 
-        cullAndUploadFauna(engine, lightFrustum);
+        cullAndUploadFauna(engine, lightFrustum, viewerIdx, false);
         m_shadowFaunaShader.bind();
         m_shadowFaunaShader.setUniformValue("uLightSpaceMatrix", lightSpaceMatrix);
         m_shadowFaunaShader.setUniformValue("uTime", simTime);
@@ -820,27 +1071,28 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         drawFaunaBatch(m_bathyscapheLod1, m_visBathyscapheLod0.size(), GL_TRIANGLES, false);
         drawFaunaBatch(m_crabLod0,        m_visCrabLod0.size(),        GL_TRIANGLES, false);
 
-        if (engine.isDiverCameraMode()) {
-            m_shadowDiverShader.bind();
-            m_shadowDiverShader.setUniformValue("uLightSpaceMatrix", lightSpaceMatrix);
-            m_shadowDiverShader.setUniformValueArray("uBones", engine.diverSkinMatrices().data(), DIVER_MAX_BONES);
-            drawDiverMesh(activeDiverBuf, false);
+        bool shadowDiverBound = false;
+        for (int pi = 0; pi < engine.playerCount(); ++pi) {
+            if (!engine.isDiverCameraMode(pi)) continue;
+            if (!shadowDiverBound) {
+                m_shadowDiverShader.bind();
+                m_shadowDiverShader.setUniformValue("uLightSpaceMatrix", lightSpaceMatrix);
+                shadowDiverBound = true;
+            }
+            const DiverMeshBuffers& diverBuf =
+                (engine.activeDiverGender(pi) == DiverGender::Female) ? m_diverFemaleBuf : m_diverMaleBuf;
+            m_shadowDiverShader.setUniformValueArray("uBones", engine.diverSkinMatrices(pi).data(), DIVER_MAX_BONES);
+            drawDiverMesh(diverBuf, false);
         }
     }
 
     // ========================================================================
     // PASS 1: Main Scene Render into MSAA HDR FBO
     // ========================================================================
-    m_stats.visibleChunks = 0;
-    m_stats.totalChunks = static_cast<int>(world.chunks.size());
-    m_stats.lodCounts[0] = m_stats.lodCounts[1] = m_stats.lodCounts[2] = m_stats.lodCounts[3] = 0;
-    m_stats.drawnTriangles = 0;
-    m_stats.visibleInstProps = 0;
-
-    cullAndUploadFauna(engine, camFrustum);
+    cullAndUploadFauna(engine, camFrustum, viewerIdx, true);
 
     glBindFramebuffer(GL_FRAMEBUFFER, m_msaaFBO);
-    glViewport(0, 0, physW, physH);
+    glViewport(0, 0, viewW, viewH);
     glEnable(GL_MULTISAMPLE);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
@@ -931,7 +1183,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             continue;
         }
 
-        ChunkLodState& st = m_chunkLodStates[i];
+        ChunkLodState& st = viewState.chunkLodStates[i];
         st.terrainLod = updateLodWithHysteresis(st.terrainLod, d, TERRAIN_LOD_THRESH, 3, 8.0f);
 
         m_stats.visibleChunks++;
@@ -941,7 +1193,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
 
     auto drawTerrainChunk = [&](int idx, GLenum primitiveMode) {
         const auto& chunk = world.chunks[idx];
-        const int lod = m_chunkLodStates[idx].terrainLod;
+        const int lod = viewState.chunkLodStates[idx].terrainLod;
         const auto& range = chunk.terrainLodRanges[lod];
         const void* idxPtr = reinterpret_cast<const void*>(
             static_cast<uintptr_t>(range.indexOffset) * sizeof(uint32_t));
@@ -957,7 +1209,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         bindCommonEnvUniforms(m_envTessShader);
         m_envTessShader.setUniformValue("uMaxTessLevel", maxTessF);
         for (const auto& [idx, d] : visibleChunks) {
-            if (m_chunkLodStates[idx].terrainLod == 0) {
+            if (viewState.chunkLodStates[idx].terrainLod == 0) {
                 drawTerrainChunk(idx, GL_PATCHES);
             }
         }
@@ -965,7 +1217,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
 
     bindCommonEnvUniforms(m_envShader);
     for (const auto& [idx, d] : visibleChunks) {
-        if (!useTess || m_chunkLodStates[idx].terrainLod > 0) {
+        if (!useTess || viewState.chunkLodStates[idx].terrainLod > 0) {
             drawTerrainChunk(idx, GL_TRIANGLES);
         }
     }
@@ -974,7 +1226,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     glBindVertexArray(m_propVAO);
     for (const auto& [idx, d] : visibleChunks) {
         const auto& chunk = world.chunks[idx];
-        ChunkLodState& st = m_chunkLodStates[idx];
+        ChunkLodState& st = viewState.chunkLodStates[idx];
 
         if (st.detailVisible && d > 192.0f)       st.detailVisible = false;
         else if (!st.detailVisible && d < 176.0f) st.detailVisible = true;
@@ -984,7 +1236,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     }
 
     // 1.3. Instanced environment props (LOD0 rocks & flora tessellated when enabled)
-    gatherAndUploadInstProps(world, visibleChunks, false);
+    gatherAndUploadInstProps(world, visibleChunks, viewerIdx, false);
     if (useTess) {
         bindCommonEnvUniforms(m_instPropTessShader);
         m_instPropTessShader.setUniformValue("uCarpetTint", visuals.carpetTint);
@@ -1039,17 +1291,24 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         drawFaunaBatch(m_crabLod1,        m_visCrabLod1.size(),        GL_TRIANGLES, true);
     }
 
-    // 1.5. Procedural skeletal scuba diver (Male / Female)
-    if (engine.isDiverCameraMode()) {
-        bindCommonEnvUniforms(m_diverShader);
-        m_diverShader.setUniformValueArray("uBones", engine.diverSkinMatrices().data(), DIVER_MAX_BONES);
-        drawDiverMesh(activeDiverBuf, true);
+    // 1.5. Procedural skeletal scuba divers (render all active diver players)
+    bool diverShaderBound = false;
+    for (int pi = 0; pi < engine.playerCount(); ++pi) {
+        if (!engine.isDiverCameraMode(pi)) continue;
+        if (!diverShaderBound) {
+            bindCommonEnvUniforms(m_diverShader);
+            diverShaderBound = true;
+        }
+        const DiverMeshBuffers& diverBuf =
+            (engine.activeDiverGender(pi) == DiverGender::Female) ? m_diverFemaleBuf : m_diverMaleBuf;
+        m_diverShader.setUniformValueArray("uBones", engine.diverSkinMatrices(pi).data(), DIVER_MAX_BONES);
+        drawDiverMesh(diverBuf, true);
     }
 
-    // Resolve scene depth for shoreline foam, shoal transparency, and water contact ripples
+    // Resolve scene depth for shoreline foam, shoal transparency, volumetric rays & partner mist wisp
     glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFBO);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_resolveFBO);
-    glBlitFramebuffer(0, 0, physW, physH, 0, 0, physW, physH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer(0, 0, viewW, viewH, 0, 0, viewW, viewH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, m_msaaFBO);
 
     glActiveTexture(GL_TEXTURE0);
@@ -1064,7 +1323,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     activeWaterShader.setUniformValue("uRockTex", 0);
     activeWaterShader.setUniformValue("uSceneDepthTex", 1);
     activeWaterShader.setUniformValue("uCloudWeatherTex", 6);
-    activeWaterShader.setUniformValue("uInvResolution", QVector2D(1.0f / physW, 1.0f / physH));
+    activeWaterShader.setUniformValue("uInvResolution", QVector2D(1.0f / viewW, 1.0f / viewH));
     activeWaterShader.setUniformValue("uViewProj", viewProj);
     activeWaterShader.setUniformValue("uWaterCenter", waterCenter);
     activeWaterShader.setUniformValue("uWaterY", ProcMath::WATER_SURFACE_Y);
@@ -1093,6 +1352,11 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     }
 
+    // Multiplayer partner aura: blue for P1 (seen by P2), green for P2 (seen by P1)
+    if (isSplitScreen && engine.isMultiplayer()) {
+        renderPartnerAura(engine, viewerIdx, viewProj, camFrustum, viewW, viewH, zFar);
+    }
+
     // Underwater volumetric rays and bubble/plankton suspension (skipped while camera is in air)
     if (!camAboveWater) {
         glEnable(GL_BLEND);
@@ -1117,7 +1381,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             m_rayShader.setUniformValue("uShadowMap", 3);
             m_rayShader.setUniformValue("uViewProj", viewProj);
             m_rayShader.setUniformValue("uLightSpaceMatrix", lightSpaceMatrix);
-            m_rayShader.setUniformValue("uInvResolution", QVector2D(1.0f / physW, 1.0f / physH));
+            m_rayShader.setUniformValue("uInvResolution", QVector2D(1.0f / viewW, 1.0f / viewH));
             m_rayShader.setUniformValue("uCamPos", camPos);
             m_rayShader.setUniformValue("uSunDir", visuals.sunDir);
             m_rayShader.setUniformValue("uSunColor", visuals.sunColor);
@@ -1143,9 +1407,28 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         if (totalParticles > 0 && m_particleVBO != 0) {
             glBindBuffer(GL_ARRAY_BUFFER, m_particleVBO);
             if (ambCount > 0) {
-                glBufferSubData(GL_ARRAY_BUFFER, 0,
-                                ambCount * sizeof(Particle),
-                                world.particles.data());
+                if (viewerIdx == 0) {
+                    glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                    ambCount * sizeof(Particle),
+                                    world.particles.data());
+                } else {
+                    // Wrap ambient plankton/bubbles around P2's camera box so P2 has full suspension anywhere
+                    static std::vector<Particle> wrappedParticles;
+                    wrappedParticles = world.particles;
+                    constexpr float BOX_SPAN_XZ = 160.0f;
+                    constexpr float BOX_HALF_XZ = BOX_SPAN_XZ * 0.5f;
+                    constexpr float BOX_SPAN_Y  = 56.0f;
+                    constexpr float BOX_HALF_Y  = BOX_SPAN_Y * 0.5f;
+                    const float yCenter = std::min(camPos.y(), ProcMath::WATER_SURFACE_Y - BOX_HALF_Y - 1.5f);
+                    for (auto& pt : wrappedParticles) {
+                        pt.pos.setX(wrapParticleCoord(pt.pos.x(), camPos.x(), BOX_SPAN_XZ, BOX_HALF_XZ));
+                        pt.pos.setY(wrapParticleCoord(pt.pos.y(), yCenter,    BOX_SPAN_Y,  BOX_HALF_Y));
+                        pt.pos.setZ(wrapParticleCoord(pt.pos.z(), camPos.z(), BOX_SPAN_XZ, BOX_HALF_XZ));
+                    }
+                    glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                    ambCount * sizeof(Particle),
+                                    wrappedParticles.data());
+                }
             }
             if (divCount > 0) {
                 glBufferSubData(GL_ARRAY_BUFFER,
@@ -1158,7 +1441,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             m_particleShader.bind();
             m_particleShader.setUniformValue("uViewProj", viewProj);
             m_particleShader.setUniformValue("uCamPos", camPos);
-            m_particleShader.setUniformValue("uViewportHeight", static_cast<float>(physH));
+            m_particleShader.setUniformValue("uViewportHeight", static_cast<float>(viewH));
             m_particleShader.setUniformValue("uWaterY", ProcMath::WATER_SURFACE_Y);
             glBindVertexArray(m_particleVAO);
             glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(totalParticles));
@@ -1193,7 +1476,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
         m_sprayShader.setUniformValue("uViewProj", viewProj);
         m_sprayShader.setUniformValue("uCamPos", camPos);
         m_sprayShader.setUniformValue("uSunDir", visuals.sunDir);
-        m_sprayShader.setUniformValue("uViewportHeight", static_cast<float>(physH));
+        m_sprayShader.setUniformValue("uViewportHeight", static_cast<float>(viewH));
         m_sprayShader.setUniformValue("uTime", simTime);
         m_sprayShader.setUniformValue("uWaterY", ProcMath::WATER_SURFACE_Y);
         m_sprayShader.setUniformValue("uFarPlane", zFar);
@@ -1206,21 +1489,12 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     }
 
     // ========================================================================
-    // PASS 2: Resolve MSAA + Auto-Exposure + HDR Bloom Pyramid + Composite
+    // PASS 2: Resolve MSAA + Per-View Auto-Exposure + HDR Bloom + Composite
     // ========================================================================
     glBindFramebuffer(GL_READ_FRAMEBUFFER, m_msaaFBO);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_resolveFBO);
-    glBlitFramebuffer(0, 0, physW, physH, 0, 0, physW, physH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    glBlitFramebuffer(0, 0, physW, physH, 0, 0, physW, physH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
-
-    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                              std::chrono::steady_clock::now().time_since_epoch())
-                              .count();
-    float realAdaptDt = 0.016f;
-    if (m_lastAdaptTimeNs > 0) {
-        realAdaptDt = std::clamp(static_cast<float>(nowNs - m_lastAdaptTimeNs) * 1e-9f, 0.001f, 0.1f);
-    }
-    m_lastAdaptTimeNs = nowNs;
+    glBlitFramebuffer(0, 0, viewW, viewH, 0, 0, viewW, viewH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glBlitFramebuffer(0, 0, viewW, viewH, 0, 0, viewW, viewH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_sceneColorTex);
@@ -1230,27 +1504,28 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     glDisable(GL_BLEND);
     glBindVertexArray(m_skyVAO);
 
-    // 2.1. 1x1 GPU Auto-Exposure
-    const int nextExpIdx = 1 - m_exposureIdx;
-    const float maxMip = std::floor(std::log2(static_cast<float>(std::max(physW, physH))));
-    const float lumaMip = std::max(0.0f, maxMip - 4.0f);
+    // 2.1. Per-view 1x1 GPU Auto-Exposure
+    const int curExpIdx  = m_exposureIdx[viewerIdx];
+    const int nextExpIdx = 1 - curExpIdx;
+    const float maxMip   = std::floor(std::log2(static_cast<float>(std::max(viewW, viewH))));
+    const float lumaMip  = std::max(0.0f, maxMip - 4.0f);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, m_exposureFBO[nextExpIdx]);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_exposureFBO[viewerIdx][nextExpIdx]);
     glViewport(0, 0, 1, 1);
     m_autoExposureShader.bind();
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_sceneColorTex);
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, m_exposureTex[m_exposureIdx]);
+    glBindTexture(GL_TEXTURE_2D, m_exposureTex[viewerIdx][curExpIdx]);
     m_autoExposureShader.setUniformValue("uSceneColorTex", 0);
     m_autoExposureShader.setUniformValue("uPrevExposureTex", 1);
     m_autoExposureShader.setUniformValue("uLumaMip", lumaMip);
     m_autoExposureShader.setUniformValue("uRealDt", realAdaptDt);
     m_autoExposureShader.setUniformValue("uCamAboveWater", camAboveInt);
-    m_autoExposureShader.setUniformValue("uResetExposure", m_exposureInitialized ? 0 : 1);
+    m_autoExposureShader.setUniformValue("uResetExposure", m_exposureInitialized[viewerIdx] ? 0 : 1);
     glDrawArrays(GL_TRIANGLES, 0, 6);
-    m_exposureIdx = nextExpIdx;
-    m_exposureInitialized = true;
+    m_exposureIdx[viewerIdx] = nextExpIdx;
+    m_exposureInitialized[viewerIdx] = true;
 
     // 2.2. Bloom: above water -> 5-cascade Karis HDR pyramid; underwater -> original scatter-blur
     if (m_postProcessEnabled) {
@@ -1261,8 +1536,8 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             m_hdrBloomDownShader.setUniformValue("uKnee", 0.45f);
 
             GLuint srcTex = m_sceneColorTex;
-            int srcW = physW;
-            int srcH = physH;
+            int srcW = viewW;
+            int srcH = viewH;
             for (int i = 0; i < HDR_BLOOM_MIPS; ++i) {
                 glBindFramebuffer(GL_FRAMEBUFFER, m_hdrBloomFBO[i]);
                 glViewport(0, 0, m_hdrBloomW[i], m_hdrBloomH[i]);
@@ -1295,8 +1570,8 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
             }
             glDisable(GL_BLEND);
         } else {
-            const int halfW = std::max(32, physW / 2);
-            const int halfH = std::max(32, physH / 2);
+            const int halfW = std::max(32, viewW / 2);
+            const int halfH = std::max(32, viewH / 2);
             glViewport(0, 0, halfW, halfH);
 
             m_scatterBlurShader.bind();
@@ -1320,7 +1595,7 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, targetFramebuffer);
-    glViewport(0, 0, physW, physH);
+    glViewport(dstX, dstY, dstW, dstH);
 
     const QVector4D sunClip = viewProj * QVector4D(camPos + visuals.sunDir * 100.0f, 1.0f);
     QVector3D sunScreen(0.5f, 0.85f, 0.0f);
@@ -1345,22 +1620,22 @@ void DeepDiveRender::render(const DeepDiveEngine& engine, int physW, int physH, 
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D, m_rockTex);
     glActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_2D, m_exposureTex[m_exposureIdx]);
+    glBindTexture(GL_TEXTURE_2D, m_exposureTex[viewerIdx][m_exposureIdx[viewerIdx]]);
 
     m_postProcessShader.setUniformValue("uSceneColorTex", 0);
     m_postProcessShader.setUniformValue("uSceneDepthTex", 1);
     m_postProcessShader.setUniformValue("uBloomTex", 2);
     m_postProcessShader.setUniformValue("uRockTex", 3);
     m_postProcessShader.setUniformValue("uExposureTex", 4);
-    m_postProcessShader.setUniformValue("uInvResolution", QVector2D(1.0f / physW, 1.0f / physH));
+    m_postProcessShader.setUniformValue("uInvResolution", QVector2D(1.0f / viewW, 1.0f / viewH));
     m_postProcessShader.setUniformValue("uSunScreenPos", sunScreen);
     m_postProcessShader.setUniformValue("uWaterTint", visuals.waterShallow);
     m_postProcessShader.setUniformValue("uSurfaceProximity", surfaceProximity);
     m_postProcessShader.setUniformValue("uTime", simTime);
     m_postProcessShader.setUniformValue("uEnablePost", m_postProcessEnabled ? 1 : 0);
     m_postProcessShader.setUniformValue("uCamAboveWater", camAboveInt);
-    m_postProcessShader.setUniformValue("uSplashAmount", engine.splashScreenAmount());
-    m_postProcessShader.setUniformValue("uLensWetness", engine.lensWetness());
+    m_postProcessShader.setUniformValue("uSplashAmount", engine.splashScreenAmount(viewerIdx));
+    m_postProcessShader.setUniformValue("uLensWetness", engine.lensWetness(viewerIdx));
     m_postProcessShader.setUniformValue("uBulletTime", engine.bulletTimeFactor());
     m_postProcessShader.setUniformValue("uFarPlane", zFar);
 

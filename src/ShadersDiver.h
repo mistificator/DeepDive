@@ -414,9 +414,6 @@ void main() {
             // --- DEEP DIVE WETSUIT LOGOS (left chest small + centered back large) ---
             vec3 logoRes = vec3(0.0);
 
-            // 1. Small left-chest logo (+X = diver's left, +Z = front).
-            // For the female diver, placed strictly on the upper inclined slope above the bust apex (y=0.352)
-            // and cleanly below the sternum strap (y=0.424), with rY foreshortening for the ~29 deg slope.
             float frontMask = smoothstep(0.25, 0.55, bindN.z);
             if (frontMask > 0.001) {
                 vec2 chestCenter = isFemale ? vec2(0.054, 0.400) : vec2(0.068, 0.392);
@@ -429,7 +426,6 @@ void main() {
                 }
             }
 
-            // 2. Large centered back logo (x = 0, -Z = back, mirrored along X for rear view)
             float backMask = smoothstep(-0.30, -0.60, bindN.z);
             if (backMask > 0.001) {
                 vec2 backCenter = isFemale ? vec2(0.0, 0.315) : vec2(0.0, 0.310);
@@ -655,5 +651,44 @@ inline const char* DiverFrag =
 #undef DEEPDIVE_DIVER_FRAG_LOGO
 #undef DEEPDIVE_DIVER_FRAG_PART2
 #undef DEEPDIVE_DIVER_FRAG_PART3
+
+// ============================================================================
+// MULTIPLAYER DIVER AURA SHELL VERTEX SHADER (paired with Shaders::AuraShellFrag)
+// ============================================================================
+
+inline const char* DiverAuraVert = R"(#version 330 core
+layout(location = 0) in vec3  aPos;
+layout(location = 1) in vec3  aNormal;
+layout(location = 4) in uvec4 aBoneIds;
+layout(location = 5) in vec4  aBoneWeights;
+
+uniform mat4  uViewProj;
+uniform mat4  uBones[64];
+uniform vec3  uCamPos;
+uniform float uAuraExpand;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+
+void main() {
+    uvec4 ids = min(aBoneIds, uvec4(63u));
+    mat4 skinMat = uBones[ids.x] * aBoneWeights.x
+                 + uBones[ids.y] * aBoneWeights.y
+                 + uBones[ids.z] * aBoneWeights.z
+                 + uBones[ids.w] * aBoneWeights.w;
+
+    vec3 worldPos = (skinMat * vec4(aPos, 1.0)).xyz;
+    vec3 skinnedN = mat3(skinMat) * aNormal;
+    vec3 N = (length(skinnedN) > 0.0001) ? normalize(skinnedN) : vec3(0.0, 1.0, 0.0);
+
+    float dist = length(uCamPos - worldPos);
+    float expand = uAuraExpand + clamp(dist * 0.0022, 0.0, 0.24);
+    worldPos += N * expand;
+
+    vWorldPos = worldPos;
+    vNormal   = N;
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+)";
 
 } // namespace Shaders

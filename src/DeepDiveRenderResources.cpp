@@ -16,6 +16,7 @@
 #include <thread>
 
 namespace {
+constexpr float PI     = 3.14159265358979323846f;
 constexpr float TWO_PI = 6.28318530717958647692f;
 
 inline float cloudRemap(float v, float lo1, float hi1, float lo2, float hi2) {
@@ -300,6 +301,19 @@ void DeepDiveRender::compileWaterAndLightShaders() {
     m_rayShader.addShaderFromSourceCode(QOpenGLShader::Fragment, Shaders::TranslucentFrag);
     m_rayShader.link();
 
+    // Multiplayer partner aura shaders (3rd-person shimmering shell & 1st-person volumetric mist wisp)
+    m_diverAuraShader.addShaderFromSourceCode(QOpenGLShader::Vertex, Shaders::DiverAuraVert);
+    m_diverAuraShader.addShaderFromSourceCode(QOpenGLShader::Fragment, Shaders::AuraShellFrag);
+    m_diverAuraShader.link();
+
+    m_faunaAuraShader.addShaderFromSourceCode(QOpenGLShader::Vertex, Shaders::FaunaAuraVert);
+    m_faunaAuraShader.addShaderFromSourceCode(QOpenGLShader::Fragment, Shaders::AuraShellFrag);
+    m_faunaAuraShader.link();
+
+    m_auraWispShader.addShaderFromSourceCode(QOpenGLShader::Vertex, Shaders::AuraWispVert);
+    m_auraWispShader.addShaderFromSourceCode(QOpenGLShader::Fragment, Shaders::AuraWispFrag);
+    m_auraWispShader.link();
+
     if (m_gl4Ready) {
         m_waterTessReady = linkTessProgram(
             m_waterTessShader,
@@ -346,6 +360,7 @@ void DeepDiveRender::compilePostProcessShaders() {
 
 void DeepDiveRender::initRenderBuffers(int physW, int physH) {
     createWaterSurfaceMesh();
+    createAuraSphereMesh();
     createCloudNoiseTextures();
     initDiverMeshes();
     resizePostProcessBuffers(physW, physH);
@@ -409,6 +424,11 @@ void DeepDiveRender::cleanup() {
     if (m_waterVBO) { glDeleteBuffers(1, &m_waterVBO); m_waterVBO = 0; }
     if (m_waterEBO) { glDeleteBuffers(1, &m_waterEBO); m_waterEBO = 0; }
 
+    if (m_auraSphereVAO) { glDeleteVertexArrays(1, &m_auraSphereVAO); m_auraSphereVAO = 0; }
+    if (m_auraSphereVBO) { glDeleteBuffers(1, &m_auraSphereVBO); m_auraSphereVBO = 0; }
+    if (m_auraSphereEBO) { glDeleteBuffers(1, &m_auraSphereEBO); m_auraSphereEBO = 0; }
+    m_auraSphereIndexCount = 0;
+
     if (m_skyVAO) { glDeleteVertexArrays(1, &m_skyVAO); m_skyVAO = 0; }
     if (m_skyVBO) { glDeleteBuffers(1, &m_skyVBO); m_skyVBO = 0; }
 
@@ -452,7 +472,7 @@ void DeepDiveRender::queryOpenGLCapabilities(const std::vector<AdapterCapability
 }
 
 // ============================================================================
-// PROCEDURAL TEXTURES, WATER MESH & FRAMEBUFFERS
+// PROCEDURAL TEXTURES, WATER MESH, AURA PROXY SPHERE & FRAMEBUFFERS
 // ============================================================================
 
 void DeepDiveRender::createShadowMapBuffer() {
@@ -534,6 +554,65 @@ void DeepDiveRender::createWaterSurfaceMesh() {
 
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(QVector2D), nullptr);
+    glBindVertexArray(0);
+}
+
+void DeepDiveRender::createAuraSphereMesh() {
+    // Outward-facing CCW unit sphere for 1st-person volumetric partner mist wisp
+    constexpr int RINGS   = 16;
+    constexpr int SECTORS = 24;
+
+    std::vector<QVector3D> verts;
+    verts.reserve((RINGS + 1) * SECTORS);
+
+    for (int r = 0; r <= RINGS; ++r) {
+        const float phi = PI * static_cast<float>(r) / static_cast<float>(RINGS);
+        const float sp  = std::sin(phi);
+        const float cp  = std::cos(phi);
+        for (int s = 0; s < SECTORS; ++s) {
+            const float theta = TWO_PI * static_cast<float>(s) / static_cast<float>(SECTORS);
+            verts.emplace_back(sp * std::cos(theta), cp, sp * std::sin(theta));
+        }
+    }
+
+    std::vector<uint32_t> inds;
+    inds.reserve(RINGS * SECTORS * 6);
+
+    for (int r = 0; r < RINGS; ++r) {
+        const uint32_t ringA = static_cast<uint32_t>(r * SECTORS);
+        const uint32_t ringB = static_cast<uint32_t>((r + 1) * SECTORS);
+        for (int s = 0; s < SECTORS; ++s) {
+            const uint32_t sNext = static_cast<uint32_t>((s + 1) % SECTORS);
+            const uint32_t a0 = ringA + static_cast<uint32_t>(s);
+            const uint32_t a1 = ringA + sNext;
+            const uint32_t b0 = ringB + static_cast<uint32_t>(s);
+            const uint32_t b1 = ringB + sNext;
+            if (r > 0) {
+                inds.insert(inds.end(), {a0, a1, b0});
+            }
+            if (r < RINGS - 1) {
+                inds.insert(inds.end(), {a1, b1, b0});
+            }
+        }
+    }
+
+    m_auraSphereIndexCount = static_cast<GLsizei>(inds.size());
+
+    if (m_auraSphereVAO == 0) {
+        glGenVertexArrays(1, &m_auraSphereVAO);
+        glGenBuffers(1, &m_auraSphereVBO);
+        glGenBuffers(1, &m_auraSphereEBO);
+    }
+
+    glBindVertexArray(m_auraSphereVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, m_auraSphereVBO);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(QVector3D), verts.data(), GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_auraSphereEBO);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, inds.size() * sizeof(uint32_t), inds.data(), GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(QVector3D), nullptr);
     glBindVertexArray(0);
 }
 
@@ -831,8 +910,14 @@ void DeepDiveRender::destroyPostProcessBuffers() {
     if (m_hdrBloomFBO[0]) glDeleteFramebuffers(HDR_BLOOM_MIPS, m_hdrBloomFBO);
     if (m_hdrBloomTex[0]) glDeleteTextures(HDR_BLOOM_MIPS, m_hdrBloomTex);
 
-    if (m_exposureFBO[0]) glDeleteFramebuffers(2, m_exposureFBO);
-    if (m_exposureTex[0]) glDeleteTextures(2, m_exposureTex);
+    for (int v = 0; v < MAX_VIEWS; ++v) {
+        if (m_exposureFBO[v][0]) glDeleteFramebuffers(2, m_exposureFBO[v]);
+        if (m_exposureTex[v][0]) glDeleteTextures(2, m_exposureTex[v]);
+        m_exposureFBO[v][0] = m_exposureFBO[v][1] = 0;
+        m_exposureTex[v][0] = m_exposureTex[v][1] = 0;
+        m_exposureIdx[v] = 0;
+        m_exposureInitialized[v] = false;
+    }
 
     m_msaaFBO = m_msaaColorRBO = m_msaaDepthRBO = 0;
     m_resolveFBO = m_sceneColorTex = m_sceneDepthTex = 0;
@@ -841,10 +926,6 @@ void DeepDiveRender::destroyPostProcessBuffers() {
         m_hdrBloomFBO[i] = m_hdrBloomTex[i] = 0;
         m_hdrBloomW[i] = m_hdrBloomH[i] = 0;
     }
-    m_exposureFBO[0] = m_exposureFBO[1] = 0;
-    m_exposureTex[0] = m_exposureTex[1] = 0;
-    m_exposureIdx = 0;
-    m_exposureInitialized = false;
     m_fbWidth = m_fbHeight = 0;
 }
 
@@ -936,21 +1017,23 @@ void DeepDiveRender::resizePostProcessBuffers(int physW, int physH) {
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_hdrBloomTex[i], 0);
     }
 
-    // 1x1 GPU ping-pong auto-exposure textures
-    glGenFramebuffers(2, m_exposureFBO);
-    glGenTextures(2, m_exposureTex);
-    for (int i = 0; i < 2; ++i) {
-        glBindFramebuffer(GL_FRAMEBUFFER, m_exposureFBO[i]);
-        glBindTexture(GL_TEXTURE_2D, m_exposureTex[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_exposureTex[i], 0);
+    // Independent per-view 1x1 GPU ping-pong auto-exposure textures
+    for (int v = 0; v < MAX_VIEWS; ++v) {
+        glGenFramebuffers(2, m_exposureFBO[v]);
+        glGenTextures(2, m_exposureTex[v]);
+        for (int i = 0; i < 2; ++i) {
+            glBindFramebuffer(GL_FRAMEBUFFER, m_exposureFBO[v][i]);
+            glBindTexture(GL_TEXTURE_2D, m_exposureTex[v][i]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 1, 1, 0, GL_RGBA, GL_FLOAT, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_exposureTex[v][i], 0);
+        }
+        m_exposureIdx[v] = 0;
+        m_exposureInitialized[v] = false;
     }
-    m_exposureIdx = 0;
-    m_exposureInitialized = false;
 
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 }

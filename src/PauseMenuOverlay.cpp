@@ -500,14 +500,25 @@ PauseMenuOverlay::PauseMenuOverlay(QWidget* parent)
         "  font-size: 16px;"
         "  font-weight: 600;"
         "  letter-spacing: 1px;"
-        "  padding: 12px 24px;"
+        "  padding: 10px 24px;"
         "  text-align: center;"
+        "}"
+        "QPushButton[role='menu'][active='true'] {"
+        "  background-color: rgba(14, 62, 76, 220);"
+        "  border: 1px solid rgba(95, 235, 175, 190);"
+        "  border-left: 5px solid rgb(90, 240, 175);"
         "}"
         "QPushButton[role='menu'][selected='true'] {"
         "  background-color: rgba(24, 92, 118, 235);"
         "  color: rgb(255, 255, 255);"
         "  border: 1px solid rgba(125, 240, 250, 230);"
         "  border-left: 5px solid rgb(115, 245, 235);"
+        "}"
+        "QPushButton[role='menu']:disabled {"
+        "  background-color: rgba(8, 24, 34, 130);"
+        "  color: rgba(135, 165, 180, 120);"
+        "  border: 1px solid rgba(70, 115, 135, 60);"
+        "  border-left: 4px solid rgba(70, 115, 135, 60);"
         "}"
         "QPushButton[role='tab'] {"
         "  background-color: rgba(10, 32, 46, 185);"
@@ -568,7 +579,7 @@ PauseMenuOverlay::PauseMenuOverlay(QWidget* parent)
     headerLayout->addWidget(subtitle, 0, Qt::AlignCenter);
     root->addLayout(headerLayout);
 
-    // --- Stacked Pages (0 = Main Menu, 1 = Controls) ---
+    // --- Stacked Pages (0 = Main Menu, 1 = Controls, 2 = Multiplayer) ---
     m_stack = new QStackedWidget(this);
     m_stack->setStyleSheet("background: transparent;");
 
@@ -576,22 +587,23 @@ PauseMenuOverlay::PauseMenuOverlay(QWidget* parent)
     auto* mainPage = new QWidget(this);
     auto* mainLayout = new QVBoxLayout(mainPage);
     mainLayout->setAlignment(Qt::AlignCenter);
-    mainLayout->setSpacing(14);
+    mainLayout->setSpacing(12);
 
     const QString labels[] = {
         "Resume",
+        "Multiplayer",
         "Photo Mode",
         "Controls",
         "Exit to Desktop"
     };
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         auto* btn = new QPushButton(labels[i], mainPage);
         btn->setProperty("role", "menu");
         btn->setProperty("selected", i == 0);
         btn->setFocusPolicy(Qt::NoFocus);
         btn->setCursor(Qt::PointingHandCursor);
-        btn->setFixedSize(320, 50);
+        btn->setFixedSize(340, 48);
         btn->installEventFilter(this);
 
         connect(btn, &QPushButton::clicked, this, [this, i]() {
@@ -605,7 +617,7 @@ PauseMenuOverlay::PauseMenuOverlay(QWidget* parent)
 
     auto* mainHint = new QLabel("[W/S or D-Pad] Navigate    [Enter / A] Select    [Esc / Start] Resume", mainPage);
     mainHint->setAlignment(Qt::AlignCenter);
-    mainHint->setStyleSheet("font-size: 12px; color: rgba(175, 218, 232, 165); margin-top: 18px;");
+    mainHint->setStyleSheet("font-size: 12px; color: rgba(175, 218, 232, 165); margin-top: 16px;");
     mainLayout->addWidget(mainHint, 0, Qt::AlignCenter);
 
     m_stack->addWidget(mainPage);
@@ -658,10 +670,74 @@ PauseMenuOverlay::PauseMenuOverlay(QWidget* parent)
     controlsLayout->addLayout(bottomRow);
 
     m_stack->addWidget(controlsPage);
+
+    // Page 2: Local Split-Screen Multiplayer
+    auto* mpPage = new QWidget(this);
+    auto* mpLayout = new QVBoxLayout(mpPage);
+    mpLayout->setAlignment(Qt::AlignCenter);
+    mpLayout->setSpacing(11);
+
+    auto* mpTitle = new QLabel("LOCAL MULTIPLAYER (HORIZONTAL SPLIT-SCREEN)", mpPage);
+    mpTitle->setAlignment(Qt::AlignCenter);
+    mpTitle->setStyleSheet(
+        "font-size: 15px; font-weight: 700; letter-spacing: 3px; color: rgb(135, 238, 250);");
+    mpLayout->addWidget(mpTitle, 0, Qt::AlignCenter);
+
+    m_mpStatusLabel = new QLabel("Gamepads detected: 0", mpPage);
+    m_mpStatusLabel->setAlignment(Qt::AlignCenter);
+    m_mpStatusLabel->setStyleSheet(
+        "font-size: 13px; font-weight: 600; color: rgba(200, 238, 250, 215); "
+        "background-color: rgba(8, 30, 44, 180); border: 1px solid rgba(90, 185, 210, 90); "
+        "border-radius: 6px; padding: 6px 18px;");
+    mpLayout->addWidget(m_mpStatusLabel, 0, Qt::AlignCenter);
+
+    auto* auraLegend = new QLabel(
+        "Top Screen: Player 1 (Blue Aura visible to P2)    •    Bottom Screen: Player 2 (Green Aura visible to P1)",
+        mpPage);
+    auraLegend->setAlignment(Qt::AlignCenter);
+    auraLegend->setStyleSheet("font-size: 12px; color: rgba(182, 228, 240, 195); margin-bottom: 6px;");
+    mpLayout->addWidget(auraLegend, 0, Qt::AlignCenter);
+
+    const QString mpLabels[] = {
+        "Single Player",
+        "Keyboard && Mouse + Gamepad",
+        "Two Gamepads",
+        "Reunite Players (Bring P2 to P1)",
+        "Back"
+    };
+
+    for (int i = 0; i < 5; ++i) {
+        auto* btn = new QPushButton(mpLabels[i], mpPage);
+        btn->setProperty("role", "menu");
+        btn->setProperty("selected", i == 0);
+        btn->setProperty("active", false);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setFixedSize(440, 46);
+        btn->installEventFilter(this);
+
+        connect(btn, &QPushButton::clicked, this, [this, i]() {
+            if (!m_mpButtons[i]->isEnabled()) return;
+            setSelectedMpIndex(i);
+            activateSelected();
+        });
+
+        m_mpButtons.push_back(btn);
+        mpLayout->addWidget(btn, 0, Qt::AlignCenter);
+    }
+
+    auto* mpHint = new QLabel("[W/S or D-Pad] Navigate    [Enter / A] Apply    [Esc / B] Back", mpPage);
+    mpHint->setAlignment(Qt::AlignCenter);
+    mpHint->setStyleSheet("font-size: 12px; color: rgba(175, 218, 232, 165); margin-top: 10px;");
+    mpLayout->addWidget(mpHint, 0, Qt::AlignCenter);
+
+    m_stack->addWidget(mpPage);
     root->addWidget(m_stack, 1);
 
     setControlsTab(0);
     setSelectedMenuIndex(0);
+    setGamepadStatus(0, false, false);
+    refreshMultiplayerUi();
     hide();
 }
 
@@ -679,8 +755,27 @@ void PauseMenuOverlay::openMainMenu() {
     raise();
 }
 
+void PauseMenuOverlay::setMultiplayerMode(int mode) {
+    m_mpMode = std::clamp(mode, 0, 2);
+    refreshMultiplayerUi();
+}
+
+void PauseMenuOverlay::setGamepadStatus(int connectedCount, bool pad0XInput, bool pad1XInput) {
+    if (connectedCount == m_gpCount && pad0XInput == m_gp0XInput && pad1XInput == m_gp1XInput) {
+        return;
+    }
+    m_gpCount   = connectedCount;
+    m_gp0XInput = pad0XInput;
+    m_gp1XInput = pad1XInput;
+    refreshMultiplayerUi();
+}
+
 bool PauseMenuOverlay::isControlsPage() const {
     return m_stack && m_stack->currentIndex() == 1;
+}
+
+bool PauseMenuOverlay::isMultiplayerPage() const {
+    return m_stack && m_stack->currentIndex() == 2;
 }
 
 void PauseMenuOverlay::showMainPage() {
@@ -696,6 +791,67 @@ void PauseMenuOverlay::showControlsPage() {
     setControlsTab(m_controlsTab);
 }
 
+void PauseMenuOverlay::showMultiplayerPage() {
+    if (m_stack) {
+        m_stack->setCurrentIndex(2);
+    }
+    refreshMultiplayerUi();
+    setSelectedMpIndex(m_mpMode);
+}
+
+void PauseMenuOverlay::refreshMultiplayerUi() {
+    // Update main menu Multiplayer label with active indicator
+    if (m_menuButtons.size() > 1 && m_menuButtons[1]) {
+        m_menuButtons[1]->setText(m_mpMode == 0 ? "Multiplayer" : "Multiplayer  (2P Active)");
+    }
+
+    if (m_mpStatusLabel) {
+        QString statusText;
+        if (m_gpCount <= 0) {
+            statusText = "Gamepads detected: 0   —   Connect a controller for 2-player split-screen";
+        } else if (m_gpCount == 1) {
+            statusText = QString("Gamepads detected: 1   (Pad 1: %1)")
+            .arg(m_gp0XInput ? "XInput" : "HID");
+        } else {
+            statusText = QString("Gamepads detected: 2   (Pad 1: %1  |  Pad 2: %2)")
+            .arg(m_gp0XInput ? "XInput" : "HID")
+                .arg(m_gp1XInput ? "XInput" : "HID");
+        }
+
+        const bool missingPads = (m_mpMode == 1 && m_gpCount < 1) || (m_mpMode == 2 && m_gpCount < 2);
+        m_mpStatusLabel->setText(statusText);
+        m_mpStatusLabel->setStyleSheet(
+            missingPads
+                ? "font-size: 13px; font-weight: 600; color: rgb(255, 220, 140); "
+                  "background-color: rgba(46, 30, 10, 195); border: 1px solid rgba(250, 190, 85, 150); "
+                  "border-radius: 6px; padding: 6px 18px;"
+                : "font-size: 13px; font-weight: 600; color: rgb(185, 250, 225); "
+                  "background-color: rgba(8, 34, 42, 190); border: 1px solid rgba(90, 220, 195, 130); "
+                  "border-radius: 6px; padding: 6px 18px;");
+    }
+
+    if (m_mpButtons.size() >= 5) {
+        const QString baseNames[3] = {
+            "Single Player",
+            "Keyboard && Mouse + Gamepad",
+            "Two Gamepads"
+        };
+        for (int i = 0; i < 3; ++i) {
+            const bool active = (m_mpMode == i);
+            m_mpButtons[i]->setText(active ? (baseNames[i] + "   [Active]") : baseNames[i]);
+            m_mpButtons[i]->setProperty("active", active);
+            m_mpButtons[i]->style()->unpolish(m_mpButtons[i]);
+            m_mpButtons[i]->style()->polish(m_mpButtons[i]);
+        }
+
+        const bool canReunite = (m_mpMode != 0);
+        m_mpButtons[3]->setEnabled(canReunite);
+        if (!canReunite && m_mpSelectedIndex == 3) {
+            setSelectedMpIndex(0);
+        }
+    }
+}
+
 void PauseMenuOverlay::setSelectedMenuIndex(int index) {
     if (m_menuButtons.empty()) return;
     const int count = static_cast<int>(m_menuButtons.size());
@@ -704,6 +860,23 @@ void PauseMenuOverlay::setSelectedMenuIndex(int index) {
     for (int i = 0; i < count; ++i) {
         QPushButton* btn = m_menuButtons[i];
         btn->setProperty("selected", i == m_selectedIndex);
+        btn->style()->unpolish(btn);
+        btn->style()->polish(btn);
+    }
+}
+
+void PauseMenuOverlay::setSelectedMpIndex(int index) {
+    if (m_mpButtons.empty()) return;
+    const int count = static_cast<int>(m_mpButtons.size());
+    int next = (index % count + count) % count;
+    if (!m_mpButtons[next]->isEnabled()) {
+        next = (next + 1) % count;
+    }
+    m_mpSelectedIndex = next;
+
+    for (int i = 0; i < count; ++i) {
+        QPushButton* btn = m_mpButtons[i];
+        btn->setProperty("selected", i == m_mpSelectedIndex);
         btn->style()->unpolish(btn);
         btn->style()->polish(btn);
     }
@@ -726,7 +899,23 @@ void PauseMenuOverlay::setControlsTab(int tabIndex) {
 }
 
 void PauseMenuOverlay::navigateVertical(int delta) {
-    if (isControlsPage() || delta == 0) return;
+    if (delta == 0 || isControlsPage()) return;
+
+    if (isMultiplayerPage()) {
+        if (m_mpButtons.empty()) return;
+        const int count = static_cast<int>(m_mpButtons.size());
+        const int step = (delta > 0) ? 1 : -1;
+        int idx = m_mpSelectedIndex;
+        for (int tries = 0; tries < count; ++tries) {
+            idx = (idx + step + count) % count;
+            if (m_mpButtons[idx]->isEnabled()) {
+                setSelectedMpIndex(idx);
+                break;
+            }
+        }
+        return;
+    }
+
     setSelectedMenuIndex(m_selectedIndex + delta);
 }
 
@@ -741,17 +930,40 @@ void PauseMenuOverlay::activateSelected() {
         return;
     }
 
+    if (isMultiplayerPage()) {
+        switch (m_mpSelectedIndex) {
+        case 0:
+        case 1:
+        case 2:
+            setMultiplayerMode(m_mpSelectedIndex);
+            emit multiplayerModeRequested(m_mpSelectedIndex);
+            break;
+        case 3:
+            if (m_mpMode != 0) {
+                emit reunitePlayersRequested();
+            }
+            break;
+        case 4:
+            showMainPage();
+            break;
+        default:
+            break;
+        }
+        return;
+    }
+
     switch (m_selectedIndex) {
     case 0: emit resumeRequested(); break;
-    case 1: emit photoModeRequested(); break;
-    case 2: showControlsPage(); break;
-    case 3: emit exitRequested(); break;
+    case 1: showMultiplayerPage(); break;
+    case 2: emit photoModeRequested(); break;
+    case 3: showControlsPage(); break;
+    case 4: emit exitRequested(); break;
     default: break;
     }
 }
 
 void PauseMenuOverlay::handleBack() {
-    if (isControlsPage()) {
+    if (isControlsPage() || isMultiplayerPage()) {
         showMainPage();
     } else {
         emit resumeRequested();
@@ -771,10 +983,19 @@ void PauseMenuOverlay::paintEvent(QPaintEvent*) {
 
 bool PauseMenuOverlay::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::Enter) {
-        for (int i = 0; i < static_cast<int>(m_menuButtons.size()); ++i) {
-            if (m_menuButtons[i] == watched) {
-                setSelectedMenuIndex(i);
-                break;
+        if (isMultiplayerPage()) {
+            for (int i = 0; i < static_cast<int>(m_mpButtons.size()); ++i) {
+                if (m_mpButtons[i] == watched && m_mpButtons[i]->isEnabled()) {
+                    setSelectedMpIndex(i);
+                    break;
+                }
+            }
+        } else if (!isControlsPage()) {
+            for (int i = 0; i < static_cast<int>(m_menuButtons.size()); ++i) {
+                if (m_menuButtons[i] == watched) {
+                    setSelectedMenuIndex(i);
+                    break;
+                }
             }
         }
     }

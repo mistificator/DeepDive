@@ -973,4 +973,105 @@ void main() {
 }
 )";
 
+// ============================================================================
+// MULTIPLAYER FAUNA / BATHYSCAPHE AURA SHELL VERTEX SHADER
+// Paired with Shaders::AuraShellFrag (single-partner draw via uniforms)
+// ============================================================================
+
+inline const char* FaunaAuraVert = R"(#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+
+uniform mat4  uViewProj;
+uniform vec3  uCamPos;
+uniform float uTime;
+uniform float uAuraExpand;
+uniform vec4  uInstPosScale;  // xyz: pos, w: scale
+uniform vec4  uInstRotPhase;  // x: yaw, y: phase, z: type, w: bank
+uniform vec4  uInstPitchTint; // x: pitch
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+
+void main() {
+    vec3 localPos = aPos;
+    vec3 localN   = aNormal;
+
+    if (uInstRotPhase.z < 0.5) {
+        // Reef fish avatar
+        float phase = uInstRotPhase.y + uTime * 9.5;
+        float pecW = smoothstep(0.165, 0.36, abs(localPos.x));
+        float finBeat = phase * 0.85 + 1.1;
+        localPos.z += sin(finBeat) * 0.055 * pecW;
+        localPos.y += cos(finBeat) * 0.032 * pecW;
+        float tailWeight = smoothstep(0.35, -0.75, localPos.z);
+        float wave = sin(phase - localPos.z * 3.8) * 0.14 * tailWeight;
+        float dWaveDz = -3.8 * cos(phase - localPos.z * 3.8) * 0.14 * tailWeight;
+        localPos.x += wave;
+        localN = normalize(vec3(localN.x - dWaveDz * localN.z, localN.y, localN.z));
+    } else if (uInstRotPhase.z < 1.5) {
+        // Manta ray avatar
+        float phase = uInstRotPhase.y + uTime * 2.4;
+        float wingDist = abs(localPos.x);
+        float wf = clamp(wingDist / 2.05, 0.0, 1.25);
+        float wingFactor = wf * sqrt(wf);
+        float waveArg = phase - wingDist * 1.05 - localPos.z * 0.35;
+        float sW = sin(waveArg);
+        float cW = cos(waveArg);
+        float flap = sW * 0.44 * wingFactor;
+
+        float dWfDx = (wingDist > 0.001 && wf < 1.25) ? (sign(localPos.x) / 2.05) : 0.0;
+        float dFactorDx = 1.5 * sqrt(max(wf, 0.0001)) * dWfDx;
+        float dFlapDx = 0.44 * (-1.05 * sign(localPos.x) * cW * wingFactor + sW * dFactorDx);
+        float dFlapDz = 0.44 * (-0.35 * cW * wingFactor);
+
+        float tailW = smoothstep(-0.95, -3.0, localPos.z);
+        float tailArg = phase - 1.4 - localPos.z * 1.15;
+        float tailWave = sin(tailArg) * 0.20 * (tailW * tailW);
+        float dTailDz = -1.15 * cos(tailArg) * 0.20 * (tailW * tailW);
+
+        localPos.y += flap + tailWave;
+        localN = normalize(vec3(localN.x - dFlapDx * localN.y,
+                                localN.y,
+                                localN.z - (dFlapDz + dTailDz) * localN.y));
+    } else if (uInstRotPhase.z > 4.5 && uInstRotPhase.z < 5.5) {
+        // Bathyscaphe avatar with spinning stern propeller
+        if (localPos.z < -1.52 && length(localPos.xy) < 0.35) {
+            float ang = uInstRotPhase.y;
+            float cs = cos(ang), sn = sin(ang);
+            localPos.xy = vec2(cs * localPos.x - sn * localPos.y,
+                               sn * localPos.x + cs * localPos.y);
+            localN.xy   = vec2(cs * localN.x - sn * localN.y,
+                               sn * localN.x + cs * localN.y);
+        }
+    }
+
+    localPos *= uInstPosScale.w;
+
+    float yaw   = uInstRotPhase.x;
+    float pitch = uInstPitchTint.x;
+    float bank  = uInstRotPhase.w;
+
+    float cy = cos(yaw),   sy = sin(yaw);
+    float cp = cos(pitch), sp = sin(pitch);
+    float cb = cos(bank),  sb = sin(bank);
+
+    mat3 rotY = mat3(cy, 0.0, -sy,  0.0, 1.0, 0.0,  sy, 0.0, cy);
+    mat3 rotX = mat3(1.0, 0.0, 0.0,  0.0, cp, -sp,  0.0, sp, cp);
+    mat3 rotZ = mat3(cb, sb, 0.0,   -sb, cb, 0.0,   0.0, 0.0, 1.0);
+    mat3 rot  = rotY * rotX * rotZ;
+
+    vec3 worldPos = rot * localPos + uInstPosScale.xyz;
+    vec3 N = normalize(rot * localN);
+
+    float dist = length(uCamPos - worldPos);
+    float expand = uAuraExpand * uInstPosScale.w + clamp(dist * 0.0024, 0.0, 0.28);
+    worldPos += N * expand;
+
+    vWorldPos = worldPos;
+    vNormal   = N;
+    gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+)";
+
 } // namespace Shaders

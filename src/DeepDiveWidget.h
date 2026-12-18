@@ -4,6 +4,7 @@
 #include <QOpenGLWidget>
 #include <QSet>
 #include <QTimer>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -23,11 +24,21 @@ class PauseMenuOverlay;
 class QLabel;
 class QProgressBar;
 
+enum class MultiplayerMode : int {
+    SinglePlayer = 0,
+    KeyboardAndGamepad = 1,
+    TwoGamepads = 2
+};
+
 class DeepDiveWidget : public QOpenGLWidget {
     Q_OBJECT
 public:
     explicit DeepDiveWidget(std::vector<AdapterCapability> adapters = {}, QWidget* parent = nullptr);
     ~DeepDiveWidget() override;
+
+    MultiplayerMode multiplayerMode() const { return m_mpMode; }
+    void setMultiplayerMode(MultiplayerMode mode);
+    void reunitePlayers();
 
 protected:
     void initializeGL() override;
@@ -46,6 +57,10 @@ protected:
 
 private:
     struct PendingWorldLoad;
+
+    bool shouldCaptureMouse() const;
+    int playerGamepadIndex(int playerIdx) const;
+    void handleGamepadWorldAction(const GamepadState& gp, int ownerPlayerIdx, int padIndex);
 
     void applySystemColorSchemeBackground();
     void createHudOverlay();
@@ -78,6 +93,7 @@ private:
     };
 
     AppMode           m_appMode          = AppMode::Playing;
+    MultiplayerMode   m_mpMode           = MultiplayerMode::SinglePlayer;
     PauseMenuOverlay* m_pauseMenu        = nullptr;
     QLabel*           m_photoHintLabel   = nullptr;
     bool              m_photoHintVisible = true;
@@ -94,8 +110,9 @@ private:
     bool m_hudVisible = false;
     bool m_wasMaximizedBeforeFullscreen = false;
 
-    // HUD overlay widget (composited by Qt without invoking QPainter inside paintGL)
-    QLabel* m_hudLabel = nullptr;
+    // HUD overlay widgets (composited by Qt without invoking QPainter inside paintGL)
+    QLabel* m_hudLabel   = nullptr;
+    QLabel* m_hudP2Label = nullptr;
     qint64 m_lastHudUpdateNs = 0;
 
     // Loading overlay (indeterminate progress bar) and background generation thread
@@ -113,11 +130,12 @@ private:
     int m_initStep = 0;
     std::unique_ptr<PendingWorldLoad> m_pendingLoad;
 
-    // Application subsystems (audio & input)
+    // Application subsystems (audio & multi-gamepad input)
     UnderwaterAudioEngine* m_audioEngine = nullptr;
     GamepadInput m_gamepad;
-    bool m_gamepadConnected = false;
-    bool m_gamepadIsXInput = false;
+    int m_connectedGamepads = 0;
+    std::array<bool, GamepadInput::MAX_GAMEPADS> m_padConnected{{false, false}};
+    std::array<bool, GamepadInput::MAX_GAMEPADS> m_padIsXInput{{false, false}};
 
     // Mouse capture and keyboard state
     bool m_mouseCaptured = false;
